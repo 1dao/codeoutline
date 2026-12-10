@@ -766,13 +766,21 @@ end
 
 -- Locations of the files an import on this line names: project files by the
 -- dependency rules, and C/C++ headers found in the include directories.
-local function import_targets(V, f, line)
+local function import_targets(V, f, line, offset)
     local rec, result, seen = V.files[f], {}, {}
+    local imports, matched = rec.imports, false
+    if rec.language == 'lua' then
+        local full = M.full(V, f)
+        imports = full and full.imports
+    end
     local function add(uri)
         if not seen[uri] then seen[uri] = true; result[#result + 1] = { uri = uri, range = line_range(1) } end
     end
-    for _, imp in ipairs(rec.imports or {}) do
-        if imp.line == line then
+    for _, imp in ipairs(imports or {}) do
+        if (rec.language ~= 'lua' and imp.line == line)
+            or (rec.language == 'lua' and (imp.callee_first <= offset and offset < imp.callee_last
+                or imp.path_first <= offset and offset < imp.path_last)) then
+            matched = true
             if rec.language == 'lua' and imp.kind == 'require' then
                 for _, id in ipairs(require('codeoutline.analysis.foreign').lua_entrypoints(V, imp.path)) do
                     local loc = location(V, id)
@@ -797,7 +805,7 @@ local function import_targets(V, f, line)
             end
         end
     end
-    return result
+    return result, matched
 end
 
 -- Project-local declarative rules; read per request so configuration edits are live.
@@ -1336,16 +1344,18 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
     if #targets == 0 and c and type(c.evidence) == 'string' and c.evidence:match('^lua%-value:') then return {} end
     local lua_self = lua_self_member(V, f, c)
     local importer = false
-    if c and not c.decl and not lua_self then
+    local is_lua = V.files[f].language == 'lua'
+    if c and not c.decl and not lua_self and not is_lua then
         -- `require`/`dofile` themselves name the file they load, not a same-named project function.
         for _, imp in ipairs(V.files[f].imports or {}) do
             if imp.line == line and imp.kind == c.name then importer = true end
         end
     end
-    if (#targets == 0 and not lua_self) or importer then
+    if (is_lua and (not c or not c.decl) and not lua_self)
+        or (not is_lua and (#targets == 0 or importer)) then
         -- An import line: `require "a.b"`, `dofile("x.lua")`, `#include <x.h>`, `from . import m`.
-        local files = import_targets(V, f, line)
-        if #files > 0 or importer then
+        local files, matched = import_targets(V, f, line, offset)
+        if #files > 0 or importer or is_lua and matched then
             return files, V.js_context.include_incomplete or V.js_context.workspace_incomplete or V.js_context.go_incomplete or V.js_context.go_methods_incomplete or V.js_context.rust_incomplete or V.js_context.receiver_incomplete
         end
     end

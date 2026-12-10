@@ -138,6 +138,26 @@ test('LSP Lua calls respect parameter shadowing and genuine recursion', async (t
     }
 });
 
+test('LSP Lua imports resolve only the loader or path under the cursor', async (t) => {
+    const client = await start(t);
+    const lines = ["local a = require('alpha'); local b = require('beta'); unknown_call()",
+        'local c = require(', "    'alpha')"];
+    for (const name of ['alpha', 'beta']) await writeFile(join(client.project, `${name}.lua`), 'return {}\n');
+    const path = join(client.project, 'imports.lua');
+    await writeFile(path, lines.join('\n'));
+    await initialize(client, [client.project]);
+    await indexed(client);
+    const uri = pathToFileURL(path).href;
+    for (const [line, needle, target] of [[0, 'alpha', 'alpha'], [0, "require('alpha'", 'alpha'],
+        [0, "require('beta'", 'beta'], [0, 'beta', 'beta'], [0, 'unknown_call', null], [2, 'alpha', 'alpha']]) {
+        const index = lines[line].indexOf(needle);
+        const result = await client.request('textDocument/definition', {
+            textDocument: { uri }, position: { line, character: index + 1 },
+        });
+        assert.deepEqual(result.map((loc) => fileURLToPath(loc.uri)), target ? [join(client.project, `${target}.lua`)] : []);
+    }
+});
+
 test('LSP definition checks string candidates against source and drafts after BM25 builds', { timeout: 30000 }, async (t) => {
     const client = await start(t, { isolatedCache: true });
     const send = "publish('update_result')";

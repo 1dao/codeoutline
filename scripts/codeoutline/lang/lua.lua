@@ -113,6 +113,15 @@ function M.parse(path, src, language, opts)
     -- innermost function node containing a token, for nesting/qualification
     local fn_stack = {}
 
+    local function add_import(path, kind, first, callee, arg)
+        local imp = { path = path, line = T:line(callee), kind = kind }
+        if r.ranges then
+            imp.callee_first, imp.callee_last = T.s[first] - 1, T.e[callee]
+            imp.path_first, imp.path_last = T.s[arg] - 1, T.e[arg]
+        end
+        r.imports[#r.imports + 1] = imp
+    end
+
     local function parent_at(i)
         while #fn_stack > 0 and r.nodes[fn_stack[#fn_stack]].tj < i do fn_stack[#fn_stack] = nil end
         return fn_stack[#fn_stack]
@@ -191,7 +200,7 @@ function M.parse(path, src, language, opts)
             local arg = is(T, i + 1, '(') and i + 2 or i + 1
             if T.k[arg] == 'str' then
                 local v = string_value(T, arg)
-                if v then r.imports[#r.imports + 1] = { path = v, line = T:line(i), kind = T:text(i) } end
+                if v then add_import(v, T:text(i), i, i, arg) end
             end
         elseif k == 'id' and T:text(i):sub(-6) == 'import' and not is(T, i - 1, ':') then
             -- `*import` loader pattern: `ks.import('path')`, `skynet_import 'path'`.
@@ -201,9 +210,11 @@ function M.parse(path, src, language, opts)
             if T.k[arg] == 'str' and (not paren or is(T, arg + 1, ')') or is(T, arg + 1, ',')) then
                 local v = string_value(T, arg)
                 if v then
-                    local kind = T:text(i)
-                    if is(T, i - 1, '.') and T.k[i - 2] == 'id' then kind = T:text(i - 2) .. '.' .. kind end
-                    r.imports[#r.imports + 1] = { path = v, line = T:line(i), kind = kind }
+                    local kind, first = T:text(i), i
+                    if is(T, i - 1, '.') and T.k[i - 2] == 'id' then
+                        kind, first = T:text(i - 2) .. '.' .. kind, i - 2
+                    end
+                    add_import(v, kind, first, i, arg)
                 end
             end
         end

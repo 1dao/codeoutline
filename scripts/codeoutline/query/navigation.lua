@@ -1342,7 +1342,7 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
         local found, recognized = events.definition(f, offset, doc:position(offset).line + 1)
         if recognized then
             local result = {}; for _, id in ipairs(found) do result[#result + 1] = (location(V, id)) end
-            return result, events.incomplete or V.js_context.workspace_incomplete
+            return result, events.incomplete or V.js_context.workspace_incomplete, nil, true
         end
     end
     local configured, incomplete
@@ -1375,7 +1375,7 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
         -- An import line: `require "a.b"`, `dofile("x.lua")`, `#include <x.h>`, `from . import m`.
         local files, matched = import_targets(V, f, line, offset)
         if #files > 0 or importer or is_lua and matched then
-            return files, V.js_context.include_incomplete or V.js_context.workspace_incomplete or V.js_context.go_incomplete or V.js_context.go_methods_incomplete or V.js_context.rust_incomplete or V.js_context.receiver_incomplete
+            return files, V.js_context.include_incomplete or V.js_context.workspace_incomplete or V.js_context.go_incomplete or V.js_context.go_methods_incomplete or V.js_context.rust_incomplete or V.js_context.receiver_incomplete, nil, true
         end
     end
     local native, native_incomplete = require('codeoutline.analysis.foreign_definition').resolve(
@@ -1457,12 +1457,27 @@ local function literal_call(T, token, language)
             local lua = language == 'lua'
             local name = call_name(T, i - 1, lua and LUA_MEMBER or MEMBER)
             if name and (not lua or literal_argument(T, i - 1, nil, token)) then return name end
+            local subscript = T:text(i - 1) == ']' and T.m[i - 1]
+            if subscript and T.k[subscript - 1] == 'id' then return T:text(subscript - 1) .. '[]' end
             return nil
         elseif word == '[' or word == '{' then
             return nil
         end
         i = i - 1
     end
+end
+
+local dispatch_literal_names = {
+    call = true, dispatch = true, emit = true, notify = true, on = true, once = true,
+    post = true, publish = true, register = true, reply = true, replies = true,
+    replys = true, request = true, rpc = true, send = true, subscribe = true,
+}
+local function dispatch_literal_call(name)
+    local leaf = name and name:gsub('%[%]$', ''):match('([%w_$]+)$')
+    if not leaf then return false end
+    leaf = leaf:gsub('(%l)(%u)', '%1_%2'):lower()
+    local first, last = leaf:match('^[^_]*'), leaf:match('[^_]*$')
+    return dispatch_literal_names[first] or dispatch_literal_names[last]
 end
 
 local function lexical_ids(V, hits)
@@ -1512,13 +1527,16 @@ local function lexical_locations(V, ids, query, origin, offset, origin_call)
                         if i % 128 == 0 then control.check() end
                         local first, last = T.s[i] - 1, T.e[i]
                         if not offsets[first] and (file ~= origin or offset < first or offset >= last)
-                            and lexical_literal(T, i, record.language) == query
-                            and (not origin_call or literal_call(T, i, record.language) ~= origin_call) then
-                            offsets[first] = true
-                            local matches = (T:text(i - 1) == '==' or T:text(i + 1) == '==') and comparisons or other
-                            if #matches < 20 then
-                                matches[#matches + 1] = {uri = doc.uri, range = doc:range(first, last)}
-                            else truncated = true end
+                            and lexical_literal(T, i, record.language) == query then
+                            local comparison = T:text(i - 1) == '==' or T:text(i + 1) == '=='
+                            local call = not comparison and literal_call(T, i, record.language)
+                            if comparison or call ~= origin_call and dispatch_literal_call(call) then
+                                offsets[first] = true
+                                local matches = comparison and comparisons or other
+                                if #matches < 20 then
+                                    matches[#matches + 1] = {uri = doc.uri, range = doc:range(first, last)}
+                                else truncated = true end
+                            end
                         end
                     end
                 end
@@ -1546,6 +1564,7 @@ local function lexical_definition(req, V, c, f, offset, deadline, allow_tags)
             end
         end
     end
+    if not c and not dispatch_literal_call(origin_call) then return nil end
     if not query or #query > 256 or not query:find('[%w_]') then return nil end
     local ok, hits = pcall(req.bm25_definition, V.idx, query, deadline, c and c.recv)
     if not ok then

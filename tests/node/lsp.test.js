@@ -192,7 +192,7 @@ test('LSP definition checks string candidates against source and drafts after BM
     const receiverPath = join(client.project, 'receiver.lua');
     const senderUri = pathToFileURL(senderPath).href;
     const receiverUri = pathToFileURL(receiverPath).href;
-    await writeFile(senderPath, `${send}\nprint('update_result')\nsaved()\n`);
+    await writeFile(senderPath, `${send}\nprint('update_result')\nsaved()\nlocal value = 'update_result'\n`);
     await writeFile(receiverPath, receiver);
     await writeFile(join(client.project, 'unrelated.lua'), receiver.replace("op == 'update_result'", "op == 'result_update'"));
     // Cross the parallel collection threshold on both builds.
@@ -233,7 +233,8 @@ test('LSP definition checks string candidates against source and drafts after BM
     assert.ok(!client.notifications.some((msg) => /BM25/i.test(msg.params?.message ?? '')));
     assert.equal(builderExits(), 2, client.logs());
     assert.equal(client.logs().match(/BM25_BUILD\] \[codeoutline parse\] pass completed:/g)?.length, 2, client.logs());
-    assert.deepEqual((await definition(1, 9))[0]?.range, expected(3));
+    assert.deepEqual(await definition(1, 9), []);
+    assert.deepEqual(await definition(3, 18), []);
     client.notify('textDocument/didOpen', { textDocument: {
         uri: receiverUri, languageId: 'lua', version: 1, text: `\n\n${receiver}`,
     } });
@@ -322,8 +323,7 @@ test('LSP skips repeated send calls and ranks exact comparisons first', { timeou
     assert.deepEqual(matches[0], {
         file: receiver, line: body.indexOf(branch), character: branch.indexOf("'worker_result'"),
     }, client.logs());
-    assert.deepEqual(matches.slice(1).sort((a, b) => a.line - b.line), [
-        { file: mock, line: 1, character: assertion.indexOf("'worker_result'") },
+    assert.deepEqual(matches.slice(1), [
         { file: mock, line: 3, character: registration.indexOf("'worker_result'") },
     ], client.logs());
 });

@@ -274,6 +274,10 @@ overlay never writes to the resident tables.
   ignore rules; LSP-only search paths do not change the shared index inventory.
   C/C++ definition navigation can also read identifier tokens in another preprocessor
   branch; this lexical fallback does not add references or execution relationships.
+- BM25 string fallback starts at a literal argument to a recognized dispatch-like
+  call and surfaces exact comparisons and other dispatch sites. Ordinary log
+  calls and string assignments do not participate. Configure a definition rule
+  for project-specific dispatch APIs that need an explicit mapping.
 - Hover shows the target's signature, kind, qualified name and location.
 - Signature help, triggered by `(` and `,`, finds the innermost open call before
   the cursor (commas inside nested calls, literals and brackets do not count),

@@ -158,6 +158,28 @@ test('LSP Lua imports resolve only the loader or path under the cursor', async (
     }
 });
 
+test('LSP Lua target rules respect local receiver shadowing', async (t) => {
+    const client = await start(t);
+    const lines = ['macMgr:ntfFunc("Login")', 'local macMgr = {}', 'function macMgr:ntfFunc(name) return name end',
+        'macMgr:ntfFunc("Login")', 'function run(macMgr) macMgr:ntfFunc("Login") end'];
+    const path = join(client.project, 'notification.lua');
+    const target = join(client.project, 'handler.lua');
+    await writeFile(path, lines.join('\n'));
+    await writeFile(target, 'function CMD.Login() end\n');
+    await writeFile(join(client.project, '.codeoutline.json'), JSON.stringify({ rules: [
+        { kind: 'target', language: 'lua', call: 'macMgr:ntfFunc', argument: 1, qualifiers: ['CMD'] },
+    ] }));
+    await initialize(client, [client.project]);
+    await indexed(client);
+    const uri = pathToFileURL(path).href;
+    for (const line of [0, 3, 4]) {
+        const result = await client.request('textDocument/definition', {
+            textDocument: { uri }, position: { line, character: lines[line].indexOf('Login') + 1 },
+        });
+        assert.deepEqual(result.map((loc) => fileURLToPath(loc.uri)), line === 0 ? [target] : []);
+    }
+});
+
 test('LSP definition checks string candidates against source and drafts after BM25 builds', { timeout: 30000 }, async (t) => {
     const client = await start(t, { isolatedCache: true });
     const send = "publish('update_result')";

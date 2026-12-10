@@ -826,7 +826,7 @@ local function call_name(T, i, qualified_separators)
     end
     local previous = T:text(first - 1)
     if previous == 'function' or qualified_separators and qualified_separators[previous] then return nil end
-    return name
+    return name, first
 end
 
 -- Find a single literal argument, skipping nested brackets and anonymous functions.
@@ -961,9 +961,9 @@ local function shared_definition(V, doc, offset, rules)
                 end
                 for i = 1, T.n do
                     if i % 128 == 0 then control.check() end
-                    local name = call_name(T, i)
+                    local name, head = call_name(T, i)
                     if literals[name] then
-                        local site = { call = name, args = {}, ranges = {} }
+                        local site = { call = name, args = {}, ranges = {}, callee_first = T.s[head] - 1 }
                         for argument in pairs(literals[name]) do
                             local value, first, last = literal_argument(T, i, argument)
                             if value and not known[name .. ':' .. argument .. ':' .. first] then
@@ -990,6 +990,24 @@ local function shared_definition(V, doc, offset, rules)
         end
     end
     if #matched == 0 then return nil end
+    -- A local table or parameter can shadow the API spelling in a target rule.
+    if language == 'lua' then
+        local _, T = M.full(V, V.add(doc))
+        if T then
+            local bindings = require('codeoutline.analysis.lua.lua_bindings')
+            local keep = 0
+            for _, match in ipairs(matched) do
+                local site = match.site
+                local head = match.rule.kind == 'target' and site.call:match('^([%w_]+)[.:]')
+                local binding = head and bindings.local_declaration(T, head, site.callee_first)
+                if not binding or not (binding.parameter or binding.hint:match('^lua%-local:')) then
+                    keep = keep + 1
+                    matched[keep] = match
+                end
+            end
+            for i = #matched, keep + 1, -1 do matched[i] = nil end
+        end
+    end
     local result, seen, events, event_keys = {}, {}, {}, {}
     local deadline = os.clock() + M.SCAN_SECONDS
     local function add(loc)

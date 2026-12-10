@@ -225,14 +225,11 @@ overlay never writes to the resident tables.
   unresolved receiver; Go keeps its own method-set and package authority.
   Suggestions exclude call sites, unrelated private locals and source-file
   statics.
-  An unknown-receiver member call no longer binds a same-named method by
-  locality; it reports an unresolved receiver and offers member-name
-  candidates, including for Rust and C#. The full member name is matched
-  first, and only an empty result retries the member name alone, restricted to
-  nodes with an owner so a free function is never offered for a member call.
-  Class, struct, union, interface, record, enum, typedef and Rust `impl`
-  members qualify. Same-file hits rank first, then same-directory hits. A
-  typed receiver still resolves strictly and returns a single target.
+  Go to Definition requires a matching qualified name for member fallback.
+  A known Lua receiver origin also limits the lookup to that origin. Hover
+  and agent queries can still offer unconfirmed same-name members for an
+  unresolved receiver. Typed and imported receivers use their normal binding
+  rules.
   If no macro declaration is visible and there is no explicit undef or uncertain
   macro state, definition lookup may suggest same-name macro definitions elsewhere
   in the project. If uncertain or exhausted macro analysis yields no macro
@@ -352,13 +349,12 @@ handles declared earlier and assigned once before use are supported too:
 `local target; target = skynet.uniqueservice("redisSrv")`. The assignment and
 use must be in the same block; conditional initialization outside that block,
 multiple writes and assignments in other functions do not establish the source.
-Shadowed bindings are not used to narrow candidates. Skynet module
-aliases are resolved before recognizing the factory. Matching uses exact relative
-path suffixes; duplicate service filenames remain multiple candidates. A known
-indexed service without the requested handler returns no unrelated declarations.
-If the service cannot be inferred or no service file is indexed, ordinary
-declaration candidates remain available. Dynamic forwarding to another module
-is not inferred.
+Skynet module aliases are resolved before recognizing the factory. Matching
+uses exact relative path suffixes, and duplicate service filenames remain
+multiple candidates. A named service with no matching indexed file or handler
+returns no targets. Ordinary declaration candidates remain available when no
+service name can be established. A local table or parameter that shadows a
+configured target API blocks that rule for the call.
 
 For `skynet.call`/`skynet.send`, the service is argument 1. Other target rules
 inspect the argument preceding the command; `serviceArgument` can override this

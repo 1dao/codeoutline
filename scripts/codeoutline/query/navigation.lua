@@ -1257,10 +1257,10 @@ local function lua_self_member(V, f, c)
         and (c.kind == 'member_call' or c.kind == 'member_symbol')
 end
 
-local function definition_tags(V, f, c, candidates, rank)
+local function definition_tags(V, f, c, candidates, rank, definition)
     local self_fallback = lua_self_member(V, f, c) and c.evidence and c.evidence:match('^lua%-self:%d+$')
     local ids, info = require('codeoutline.query.definition_candidates').find(
-        V, f, c, V.js_context, self_fallback, true, candidates, rank)
+        V, f, c, V.js_context, self_fallback, true, candidates, rank, definition)
     local result, seen, bytes, started, count = {}, {}, 0, os.clock(), 0
     for _, id in ipairs(ids) do
         local g = V.node_file[id]
@@ -1393,7 +1393,12 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
                 return result, info.truncated
             end
         end
-        local ids, truncated = definition_tags(V, f, c, nil, rank)
+        if c and c.recv and V.files[f].language == 'lua' then
+            local _, T = M.full(V, f)
+            local binding = T and require('codeoutline.analysis.lua.lua_bindings').local_declaration(T, c.recv, c.first)
+            if binding and binding.parameter then return {} end
+        end
+        local ids, truncated = definition_tags(V, f, c, nil, rank, true)
         local result = {}
         for _, id in ipairs(ids) do result[#result + 1] = (location(V, id)) end
         return result, truncated or V.js_context.include_incomplete or V.js_context.workspace_incomplete
@@ -1553,7 +1558,7 @@ local function lexical_definition(req, V, c, f, offset, deadline, allow_tags)
     if not c then
         return lexical_locations(V, ids, query, f, offset, origin_call)
     end
-    local found, truncated = definition_tags(V, f, c, ids)
+    local found, truncated = definition_tags(V, f, c, ids, nil, true)
     local locations = {}
     for _, id in ipairs(found) do locations[#locations + 1] = (location(V, id)) end
     return locations, truncated

@@ -1510,7 +1510,7 @@ Manager* Factory();
             if not case[3] then spec.nil_value(names.save) end
         end
     end)
-    spec.it('jumps to imported Lua metatable methods before falling back to same-name method definitions', function()
+    spec.it('jumps to imported Lua metatable methods and leaves unbound self tags in hover', function()
         local prefix = 'lua-self-metatable/'
         assert(xutils.mkdir_p(nav_root .. '/' .. prefix))
         nav_write(prefix .. 'base.lua', 'local Base = {}\nfunction Base:base_lookup() end\n'
@@ -1535,13 +1535,14 @@ Manager* Factory();
             if skip then first = assert(source:find(fragment, last + 1, true)) end
             return nav({ method = method, uri = doc.uri, position = doc:position(first + 4) })
         end
-        for _, case in ipairs({ { 'self:base_lookup', 'base.lua', 1 }, { 'self.override_lookup', 'child.lua', 2 },
-            { 'self:dynamic_lookup', 'other.lua', 2 } }) do
+        for _, case in ipairs({ { 'self:base_lookup', 'base.lua', 1 }, { 'self.override_lookup', 'child.lua', 2 } }) do
             local found = request('lsp_definition', case[1])
             spec.equal(#found, 1, case[1])
             spec.equal(found[1].uri, nav_uri(prefix .. case[2]))
             spec.equal(found[1].range.start.line, case[3])
         end
+        spec.equal(#request('lsp_definition', 'self:dynamic_lookup'), 0)
+        spec.contains(request('lsp_hover', 'self:dynamic_lookup').contents.value, 'Definition candidate')
         spec.equal(#request('lsp_definition', 'self:dynamic_lookup', true), 0)
         local names = {}
         for _, item in ipairs(request('lsp_completion', 'self:base_lookup').items) do names[item.label] = true end
@@ -3370,15 +3371,13 @@ int luaopen_example_empty(lua_State *L) { return 0; }
             local result, out = nav({ method = 'lsp_definition', uri = doc.uri, position = { line = 0, character = 19 } })
             spec.equal(#result, 4); spec.equal(out.incomplete, true, 'candidate sources are bounded')
             local lua_doc = docs.read(nav_root .. '/candidateCaller/use.lua')
-            -- An unbound or module receiver still gets name candidates; only a
-            -- private local stays silent. None of them may become a binding.
-            for _, case in ipairs({ { 0, 8, 2 }, { 1, 9, 2 }, { 2, 3, 0 }, { 4, 8, 2 } }) do
+            for _, case in ipairs({ { 0, 8, 2 }, { 1, 9, 0 }, { 2, 3, 0 }, { 4, 8, 0 } }) do
                 local req = { method = 'lsp_definition', uri = lua_doc.uri, position = { line = case[1], character = case[2] } }
                 result = nav(req)
                 spec.equal(#result, case[3], 'Lua line ' .. case[1])
                 req.method = 'lsp_references'
                 spec.equal(#nav(req), 0, 'Lua line ' .. case[1] .. ' must not bind')
-                if case[3] > 0 then
+                if case[1] ~= 2 then
                     req.method = 'lsp_hover'
                     spec.contains(nav(req).contents.value, 'Definition candidate')
                 end
@@ -3387,7 +3386,7 @@ int luaopen_example_empty(lua_State *L) { return 0; }
         for _, dir in ipairs({ 'candidateLua', 'candidateCpp', 'candidateCaller' }) do assert(xutils.rmtree(nav_root .. '/' .. dir)) end
         service.refresh(nav_root, options); assert(ok, err)
     end)
-    spec.it('offers both member tags when the receiver is unknown and resolves a typed receiver', function()
+    spec.it('does not jump on a bare member name and resolves a typed receiver', function()
         local near, far = 'memberTagsNear/', 'memberTagsFar/'
         assert(xutils.mkdir_p(nav_root .. '/' .. near)); assert(xutils.mkdir_p(nav_root .. '/' .. far))
         local cases = {
@@ -3415,11 +3414,7 @@ int luaopen_example_empty(lua_State *L) { return 0; }
                     return nav({ method = 'lsp_definition', uri = doc.uri, position = doc:position(at) })
                 end
                 local found = jump('clock.')
-                local uris = {}
-                for _, item in ipairs(found) do uris[item.uri] = true end
-                spec.equal(#found, 2, ext)
-                spec.truthy(uris[nav_uri(near .. 'Player.' .. ext)])
-                spec.truthy(uris[nav_uri(far .. 'Clock.' .. ext)])
+                spec.equal(#found, 0, ext)
                 if ext ~= 'rs' then
                     found = jump('known.')
                     spec.equal(#found, 1, ext)
@@ -3430,7 +3425,7 @@ int luaopen_example_empty(lua_State *L) { return 0; }
         assert(xutils.rmtree(nav_root .. '/' .. near)); assert(xutils.rmtree(nav_root .. '/' .. far))
         service.refresh(nav_root, options); assert(ok, err)
     end)
-    spec.it('offers bare-name definition candidates when a Lua receiver binding fails', function()
+    spec.it('keeps bare Lua member suggestions in hover when receiver binding fails', function()
         local prefix = 'luaFallback/'
         for _, dir in ipairs({ prefix .. 'Logic', prefix .. 'Other' }) do assert(xutils.mkdir_p(nav_root .. '/' .. dir)) end
         nav_write(prefix .. 'Logic/NetPlayer.lua', 'local NetPlayer = {}\nfunction NetPlayer:load(uid) end\n'
@@ -3467,13 +3462,13 @@ int luaopen_example_empty(lua_State *L) { return 0; }
                     spec.equal(#found, 1)
                     spec.equal(found[1].uri, nav_uri(prefix .. call[3]))
                 else
-                    spec.truthy(#found >= 1, call[2])
-                    local target = docs.read(nav_root .. '/' .. prefix .. call[3])
-                    spec.equal(found[1].uri, target.uri, call[2] .. ' prefers the same directory')
+                    spec.equal(#found, 0, call[2])
                     req.method = 'lsp_references'
                     spec.equal(#nav(req), 0, call[2] .. ' never becomes a reference')
                     req.method = 'lsp_hover'
-                    spec.contains(nav(req).contents.value, 'Definition candidate')
+                    local hover = nav(req).contents.value
+                    spec.contains(hover, 'Definition candidate')
+                    spec.contains(hover, call[3])
                 end
             end
             local owner = docs.read(nav_root .. '/' .. prefix .. 'Logic/NetPlayer.lua')

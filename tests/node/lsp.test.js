@@ -864,7 +864,7 @@ test('LSP suggests distant definitions only after strict lookup fails', { timeou
     assert.deepEqual(await client.request('textDocument/definition', params), []);
 });
 
-test('LSP ranks Lua member candidates by imports, receiver file and directory', { timeout: 30000 }, async (t) => {
+test('LSP Lua member jumps require more than filename and import hints', { timeout: 30000 }, async (t) => {
     const client = await start(t);
     const files = [
         'a/other.lua', 'a/queue.lua', 'queue/other.lua', 'z/pkg/queue/automatic.lua',
@@ -883,18 +883,18 @@ test('LSP ranks Lua member candidates by imports, receiver file and directory', 
     const definition = async () => (await client.request('textDocument/definition', {
         textDocument: { uri }, position: { line: 1, character: call.indexOf('finish') + 2 },
     })).map((target) => fileURLToPath(target.uri));
-    const [other, fileMatch, dirMatch, imported] = files.map((file) => join(client.project, file));
-    assert.deepEqual(await definition(), [imported, fileMatch, dirMatch, other]);
+    const imported = join(client.project, files[3]);
+    assert.deepEqual(await definition(), []);
     client.notify('textDocument/didOpen', { textDocument: {
         uri, languageId: 'lua', version: 1, text: `${guard}\n${call}\n`,
     } });
     assert.deepEqual(await definition(), [imported]);
     client.notify('textDocument/didChange', { textDocument: { uri, version: 2 },
         contentChanges: [{ text: `local require = custom_loader; ${guard}\n${call}\n` }] });
-    assert.deepEqual(await definition(), [imported, fileMatch, dirMatch, other]);
+    assert.deepEqual(await definition(), []);
     client.notify('textDocument/didChange', { textDocument: { uri, version: 3 },
         contentChanges: [{ text: `${guard}; queue = pick_queue()\n${call}\n` }] });
-    assert.deepEqual(await definition(), [imported, fileMatch, dirMatch, other]);
+    assert.deepEqual(await definition(), []);
 });
 
 test('LSP carries the Lua receiver prefix into BM25 before the shortlist is cut', { timeout: 30000 }, async (t) => {
@@ -904,7 +904,7 @@ test('LSP carries the Lua receiver prefix into BM25 before the shortlist is cut'
     const directory = join(client.project, 'z', 'cache');
     await mkdir(directory, { recursive: true });
     const target = join(directory, 'automatic.lua');
-    await writeFile(target, 'local M = {}\nfunction M.finish() end\nreturn M\n');
+    await writeFile(target, 'function cache.finish() end\n');
     const source = 'function run() cache.finish() end';
     const origin = join(client.project, 'worker.lua');
     await writeFile(origin, source);
@@ -928,14 +928,14 @@ test('LSP carries the Lua receiver prefix into BM25 before the shortlist is cut'
     assert.deepEqual(await lookup(), []);
 });
 
-test('LSP ranks an unresolved Lua member by the receiver origin before the candidate limit', { timeout: 30000 }, async (t) => {
+test('LSP Lua member jumps stay within a known receiver origin', { timeout: 30000 }, async (t) => {
     const client = await start(t, { isolatedCache: true });
     const decoys = Array.from({ length: 260 }, (_, i) => `function Decoy${i}.load() end`).join('\n');
-    await writeFile(join(client.project, 'a.lua'), `function Other.load() end\n${decoys}\n`);
+    await writeFile(join(client.project, 'a.lua'), `function a.load() end\n${decoys}\n`);
     const dir = join(client.project, 'z', 'storage');
     await mkdir(dir, { recursive: true });
     const target = join(dir, 'cache.lua');
-    await writeFile(target, 'local Cache = {}\nfunction Cache.load() end\nreturn {}\n');
+    await writeFile(target, 'function a.load() end\nreturn {}\n');
     const call = 'function run() a.load() end';
     const source = `local cache = require('storage.cache')\nlocal a = cache\n${call}\n`;
     const entry = join(client.project, 'worker.lua');
@@ -946,25 +946,23 @@ test('LSP ranks an unresolved Lua member by the receiver origin before the candi
         position: { line: 2, character: call.indexOf('load') + 2 },
     });
     const hits = await lookup();
-    assert.equal(hits[0] && fileURLToPath(hits[0].uri), target, client.logs());
-    assert.ok(hits.some((hit) => fileURLToPath(hit.uri) === join(client.project, 'a.lua')));
+    assert.deepEqual(hits.map((hit) => fileURLToPath(hit.uri)), [target], client.logs());
     client.notify('textDocument/didOpen', { textDocument: {
         uri: pathToFileURL(target).href, languageId: 'lua', version: 1,
         text: 'local function load() end\n'.repeat(260) + 'return {}\n',
     } });
     const fallback = await lookup();
-    assert.equal(fallback[0] && fileURLToPath(fallback[0].uri), join(client.project, 'a.lua'), client.logs());
-    await assert.rejects(readFile(client.cache + '.bm25'), { code: 'ENOENT' });
+    assert.deepEqual(fallback, [], client.logs());
 });
 
 test('LSP uses a ready BM25 snapshot only to rank overflow before truncation', { timeout: 30000 }, async (t) => {
     const client = await start(t, { isolatedCache: true });
     const candidates = join(client.project, 'candidates.lua');
     const definitions = [
-        ...Array.from({ length: 9 }, (_, i) => `function Decoy${i}.load() return 0 end`),
-        'function Favorite.load() return load(), load(), load() end',
-        ...Array.from({ length: 7 }, (_, i) => `function Decoy${i}.finish() return 0 end`),
-        'function Favorite.finish() return finish(), finish(), finish() end',
+        ...Array(9).fill('function missing_receiver.load() return 0 end'),
+        'function missing_receiver.load() return load(), load(), load() end',
+        ...Array(7).fill('function missing_receiver.finish() return 0 end'),
+        'function missing_receiver.finish() return finish(), finish(), finish() end',
     ];
     await writeFile(candidates, definitions.join('\n') + '\n');
     const calls = ['function run() missing_receiver.load() end',

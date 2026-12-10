@@ -38,7 +38,7 @@ function M.allowed(site)
         or site.kind == 'member_call' or site.kind == 'member_symbol'
 end
 
-function M.find(G, f, site, ctx, lua_self, lua_initializers, candidates, rank)
+function M.find(G, f, site, ctx, lua_self, lua_initializers, candidates, rank, definition)
     local info = { truncated = site and site.macro_state == 'limited' or false,
         scanned = 0, reason = 'exact name; binding unconfirmed' }
     if not lua_self and not M.allowed(site) then return {}, info end
@@ -46,6 +46,7 @@ function M.find(G, f, site, ctx, lua_self, lua_initializers, candidates, rank)
     -- These languages have package/project visibility that a name-only search
     -- cannot establish. Their existing resolvers retain authority.
     local unresolved_receiver = site.reason == 'receiver binding unresolved'
+    local member_definition = definition and (site.kind == 'member_call' or site.kind == 'member_symbol')
     if not unresolved_receiver and (language == 'go' or language == 'rust' or language == 'csharp') then return {}, info end
     if unresolved_receiver then info.reason = 'matching member name; receiver binding unconfirmed' end
     local configured = (language == 'c' or language == 'cpp')
@@ -60,6 +61,7 @@ function M.find(G, f, site, ctx, lua_self, lua_initializers, candidates, rank)
             qualified = qualified or normalized(site.recv .. '.' .. site.name)
         elseif not unresolved_receiver and (site.kind == 'member_call' or site.kind == 'member_symbol') then return {}, info end
     end
+    if member_definition and not qualified then return {}, info end
     local list = candidates or G.by_name[site.name] or {}
     -- A Lua member alias is only reachable through its dotted name; its bare
     -- key stays unpublished unless the owner is a configured export table.
@@ -79,7 +81,9 @@ function M.find(G, f, site, ctx, lua_self, lua_initializers, candidates, rank)
     local imported = receiver and graph.visible_dependencies(G, f, ctx)
     local origin_files = {}
     if receiver and site.receiver_origin then lua_origin_files(site.receiver_origin, origin_files) end
-    local limit = next(origin_files) and #list or math.min(#list, M.MAX_SCAN)
+    local has_origin = next(origin_files) ~= nil
+    if member_definition and site.receiver_origin and not has_origin then return {}, info end
+    local limit = has_origin and #list or math.min(#list, M.MAX_SCAN)
     -- `bare` drops the receiver qualifier: the member name alone still names a
     -- definition worth offering, including top-level method definitions.
     local function scan(qualifier, bare)
@@ -118,7 +122,10 @@ function M.find(G, f, site, ctx, lua_self, lua_initializers, candidates, rank)
             if not bare then name_matches = name_matches and (normalized(node.qualified) == site.name or published) end
             local aliased = language == 'lua' and require('codeoutline.analysis.lua.lua_bindings').member_alias(node, qualifier)
             local qualified_match = qualifier and (normalized(node.qualified) == qualifier or aliased)
-            if qualifier then name_matches = qualified_match or from_origin and bare_match end
+            if qualifier then
+                name_matches = qualified_match and (not member_definition or not has_origin or from_origin)
+                    or not member_definition and from_origin and bare_match
+            end
             if bare and unresolved_receiver then name_matches = name_matches and graph.owner(node.qualified) ~= nil end
             -- Restrict receiver candidates to members and exclude nested
             -- functions unless they are recognized Lua initializer members.
@@ -154,7 +161,7 @@ function M.find(G, f, site, ctx, lua_self, lua_initializers, candidates, rank)
     -- An unbound receiver still names a member. Offer the bare name instead of
     -- an empty answer, keeping the qualified match authoritative when it hits.
     if (not qualified_hit and qualified or #hits == 0 and #macro_hits == 0 and unresolved_receiver)
-        and not lua_self then
+        and not lua_self and not member_definition then
         hits, macro_hits, scanned = scan(nil, true)
     end
     info.scanned = scanned

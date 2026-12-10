@@ -3169,7 +3169,6 @@ int luaopen_example_empty(lua_State *L) { return 0; }
             'local redis = skynet.uniqueservice("audit_redis_service")\nredis = other\ndservice.call(redis, "service_scope_init")',
             'local redis = skynet.uniqueservice("audit_redis_service")\nfunction run(redis) dservice.call(redis, "service_scope_init") end',
             'local skynet = {}\nfunction skynet.uniqueservice(name) end\nlocal redis = skynet.uniqueservice("audit_redis_service")\ndservice.call(redis, "service_scope_init")',
-            'local redis = skynet.uniqueservice("not_indexed_service")\ndservice.call(redis, "service_scope_init")',
             'local skynet = require "./fake_skynet"\nlocal redis = skynet.uniqueservice("audit_redis_service")\ndservice.call(redis, "service_scope_init")',
             'local redis = skynet.uniqueservice("audit_redis_service") or other\ndservice.call(redis, "service_scope_init")',
             'local redis\nif active then redis = skynet.uniqueservice("audit_redis_service") end\ndservice.call(redis, "service_scope_init")',
@@ -3191,16 +3190,24 @@ int luaopen_example_empty(lua_State *L) { return 0; }
         end)
         os.remove(config); if not ok then error(err, 0) end
     end)
-    spec.it('does not fall back to unrelated declarations when a known service lacks a handler', function()
+    spec.it('does not fall back when a named service or its handler is unavailable', function()
         local config = nav_root .. '/.codeoutline.json'
         nav_write('audit_empty_service.lua', 'local CMD = {}\nfunction CMD.other_handler() end\n')
         nav_write('audit_missing_handler.lua', 'local skynet = require "skynet"\n'
-            .. 'local redis = skynet.uniqueservice("audit_empty_service")\ndservice.call(redis, "service_scope_init")\n')
+            .. 'local redis = skynet.uniqueservice("audit_empty_service")\ndservice.call(redis, "service_scope_init")\n'
+            .. 'local missing = skynet.uniqueservice("not_indexed_service")\ndservice.call(missing, "service_scope_init")\n'
+            .. 'dservice.call("not_indexed_service", "service_scope_init")\n')
         write(config, '{"rules":[{"kind":"target","language":"lua","call":"dservice.call","argument":2}]}')
         service.refresh(nav_root, { cache_path = nav_root .. '/cache.idx', lister = 'walk' })
         local ok, err = pcall(function()
-            local found = nav({ method = 'lsp_definition', uri = nav_uri('audit_missing_handler.lua'), position = { line = 2, character = 26 } })
-            spec.equal(#found, 0)
+            for _, pos in ipairs({ { 2, 26 }, { 4, 26 }, { 5, 41 } }) do
+                local searched = false
+                local found = nav({ method = 'lsp_definition', uri = nav_uri('audit_missing_handler.lua'),
+                    position = { line = pos[1], character = pos[2] },
+                    bm25_definition = function() searched = true end })
+                spec.equal(#found, 0)
+                spec.equal(searched, false)
+            end
         end)
         os.remove(config); if not ok then error(err, 0) end
     end)

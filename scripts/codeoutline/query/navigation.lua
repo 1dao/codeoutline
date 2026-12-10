@@ -905,7 +905,8 @@ local function service_files(V, site, rule)
     if not name and (rule.serviceArgument or rule.call:match('^dservice%.')
         or rule.call == 'skynet.call' or rule.call == 'skynet.send'
         or rule.call == 'cluster.call' or rule.call == 'cluster.send') then name = arg.literal end
-    if not name or not name:match('^[%w_][%w_/-]*$') then return nil end
+    if not name then return nil end
+    if not name:match('^[%w_][%w_/-]*$') then return {} end
     local suffix, result = name .. '.lua', {}
     local function add(file)
         local rec = V.files[file]
@@ -913,7 +914,7 @@ local function service_files(V, site, rule)
     end
     for _, file in ipairs(V.file_order) do control.check(); add(file) end
     for _, file in ipairs(V.new_files) do control.check(); add(file) end
-    return next(result) and result or nil
+    return result
 end
 
 -- Shared rules reuse graph sites and aliases. String targets navigate to project
@@ -1332,7 +1333,7 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
     if not c or not c.decl and c.kind ~= 'call' and c.kind ~= 'member_call' and c.kind ~= 'new' then
         configured, incomplete = configured_definition(V, doc, offset)
     end
-    if configured then return configured, incomplete end
+    if configured then return configured, incomplete, nil, true end
     local line = doc:position(offset).line + 1
     if #targets == 0 and c and c.kind == 'call' and C_FAMILY[V.files[f].language] then
         -- Unknown build flags block execution binding, but F12 can still show
@@ -1579,8 +1580,8 @@ function handlers.lsp_definition(req)
             return rank_definition_tags(req.bm25_definition, V, c, hits, math.min(started + 800, xtimer.now_ms() + 180))
         end
     end
-    local primary, incomplete, allow_tags = resolved_definition(V, doc, c, targets, f, offset, rank)
-    if #primary > 0 or not req.bm25_definition then return primary, incomplete end
+    local primary, incomplete, allow_tags, skip_lexical = resolved_definition(V, doc, c, targets, f, offset, rank)
+    if #primary > 0 or skip_lexical or not req.bm25_definition then return primary, incomplete end
     local deadline = math.min(started + 900, xtimer.now_ms() + 250)
     if xtimer.now_ms() >= deadline then return primary, incomplete end
     local previous, expired = control.callback, {}

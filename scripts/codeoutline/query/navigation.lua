@@ -1206,6 +1206,15 @@ local function at(req)
     local targets, reason, evidence, macro_state = {}
     if c and c.decl then targets = { V.id_of[f][c.decl] }
     elseif c then
+        if req.method == 'lsp_definition' and V.files[f].language == 'lua' and not c.recv
+            and (c.kind == 'call' or c.kind == 'ref' or c.kind == 'symbol') then
+            local _, T = M.full(V, f)
+            local binding = T and require('codeoutline.analysis.lua.lua_bindings').local_declaration(T, c.name, c.first)
+            if binding and binding.parameter then
+                c.parameter = doc:range(T.s[binding.token] - 1, T.e[binding.token])
+                return V, doc, c, targets, f, offset
+            end
+        end
         c.line = doc:position(c.first).line + 1
         targets, reason, evidence, macro_state, c.receiver_origin = resolve_site(
             V, f, c.from, c.name, c.kind, c.recv, c.evidence, c.first, c.index, c.line, req.method == 'lsp_definition')
@@ -1300,6 +1309,7 @@ function handlers.lsp_implementation(req)
 end
 
 local function resolved_definition(V, doc, c, targets, f, offset, rank)
+    if c and c.parameter then return { { uri = doc.uri, range = c.parameter } } end
     if not c and (V.files[f].language == 'javascript' or V.files[f].language == 'typescript') then
         local events = require('codeoutline.analysis.shared_events').context(V, V.js_context)
         local found, recognized = events.definition(f, offset, doc:position(offset).line + 1)

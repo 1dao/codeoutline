@@ -115,6 +115,29 @@ const indexed = async (client) => {
     assert.ok(client.notifications.some((msg) => msg.params?.value?.kind === 'end'), client.logs());
 };
 
+test('LSP Lua calls respect parameter shadowing and genuine recursion', async (t) => {
+    const client = await start(t);
+    const source = [
+        'function result() end',
+        'local function run(result) result() end',
+        'local function again(again) again() end',
+        'local function recurse() recurse() end',
+    ];
+    const path = join(client.project, 'shadow.lua');
+    await writeFile(path, source.join('\n'));
+    await initialize(client, [client.project]);
+    await indexed(client);
+    const uri = pathToFileURL(path).href;
+    for (const [line, name] of [[1, 'result'], [2, 'again'], [3, 'recurse']]) {
+        const definition = await client.request('textDocument/definition', {
+            textDocument: { uri }, position: { line, character: source[line].lastIndexOf(`${name}()`) + 1 },
+        });
+        const character = line === 3 ? source[line].indexOf(name) : source[line].indexOf(`(${name})`) + 1;
+        assert.deepEqual(definition, [{ uri, range: { start: { line, character },
+            end: { line, character: character + name.length } } }]);
+    }
+});
+
 test('LSP definition checks string candidates against source and drafts after BM25 builds', { timeout: 30000 }, async (t) => {
     const client = await start(t, { isolatedCache: true });
     const send = "publish('update_result')";

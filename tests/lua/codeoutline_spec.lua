@@ -1423,6 +1423,31 @@ end]]
         spec.equal(sites[3].expression, 'getPlayer().skills[id].handlers[event]()')
         spec.equal(sites[4].expression, 'obj:lookup(k)[k]()')
     end)
+    spec.it('reports a computed call on a disconnected prefix without creating a path to the goal', function()
+        local root = tmp_root .. '/computed_prefix'
+        write(root .. '/entry.lua', 'function entry() route(1) end\nfunction dest() end')
+        write(root .. '/route.lua', 'function route(k) handlers[k]() end')
+        local output, info = svc.explore(root, 'entry dest', { cache_path = root .. '/cache.idx', lister = 'walk' })
+        spec.contains(output, 'entry (entry.lua:1) -> route (route.lua:1)')
+        spec.contains(output, 'via handlers[k](): dynamic member call')
+        spec.contains(output, 'continuation toward dest')
+        spec.equal(#info.flows, 0)
+        spec.equal(info.resolution.unresolved_sites, 1)
+        svc.forget(root)
+    end)
+    spec.it('limits extra source reads for disconnected computed call searches', function()
+        local files, body = {}, {}
+        for i = 1, 12 do
+            files[i .. '.lua'] = 'function route' .. i .. '(k) handlers[k]() end'
+            body[i] = 'route' .. i .. '(1)'
+        end
+        files['entry.lua'] = 'function entry() ' .. table.concat(body, ' ') .. ' end\nfunction dest() end'
+        local G, idx = project(files)
+        local _, info = explore.run(G, idx, 'entry dest')
+        spec.equal(info.query_stats.resolution.unresolved_sites, 8)
+        spec.truthy(info.query_stats.resolution.counts_limited)
+        spec.truthy(info.path_breakpoints_truncated)
+    end)
     spec.it('bounds computed call diagnostics and keeps the relevant source window', function()
         local source = 'function route(key)\n' .. string.rep('    -- padding\n', 220)
             .. string.rep('    handlers[key]()\n', 6) .. string.rep('    -- padding\n', 220) .. 'end\n'

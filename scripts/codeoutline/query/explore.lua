@@ -251,7 +251,7 @@ local function find_seeds(G, query, filters, ranking)
 end
 
 -- Shortest dependency path a -> b, retaining edge kinds for presentation.
-local function path_between(G, a, b, depth)
+local function path_between(G, a, b, depth, prefixes)
     local prev, frontier, via = { [a] = a }, { a }, {}
     local expansion_limited = false
     for _ = 1, depth do
@@ -259,6 +259,10 @@ local function path_between(G, a, b, depth)
         for _, x in ipairs(frontier) do
             control.check()
             local out = G.out[x]
+            if prefixes and x ~= a and G.files[G.node_file[x]].language == 'lua' then
+                if #prefixes < 32 then prefixes[#prefixes + 1] = x
+                else prefixes.limited = true end
+            end
             if out == nil and G.incomplete then expansion_limited = true end
             out = out or {}
             for i = 1, #out, graph.EDGE do
@@ -739,7 +743,8 @@ local function run(G, idx, query, opts)
     for _, a in ipairs(seeds) do
         for _, b in ipairs(seeds) do
             if a ~= b then
-                local p, limited, prev, expansion_limited, hops, via = path_between(G, a, b, M.PATH_DEPTH)
+                local prefixes = not missed[a] and {} or nil
+                local p, limited, prev, expansion_limited, hops, via = path_between(G, a, b, M.PATH_DEPTH, prefixes)
                 path_limited = path_limited or limited or false
                 if p then
                     connected[a] = connected[a] or {}
@@ -763,7 +768,11 @@ local function run(G, idx, query, opts)
                     paths[#paths + 1] = { ids = p, special = special }
                 else
                     if not missed[a] then
+                        for i, id in ipairs(prefixes) do
+                            prefixes[i] = reports.prefix(prev, a, via, id)
+                        end
                         missed[a] = { root = a, targets = {}, limited = limited, incomplete = expansion_limited,
+                            prefixes = prefixes,
                             sites = reports.capture_paths(G.report, prev, a, via) }
                         searches[#searches + 1] = missed[a]
                     end
@@ -866,8 +875,6 @@ local function run(G, idx, query, opts)
         searches[1] = { root = seeds[1], targets = {}, single = true,
             sites = reports.capture_paths(G.report, { [seeds[1]] = seeds[1] }, seeds[1]) }
     end
-    local breakpoints = reports.path_breakpoints(G.report, G, searches, connected)
-    -- Only named symbols and connecting paths need computed-call diagnostics.
     local dynamic, possible = {}, {}
     local function computed_calls(id)
         local f = G.node_file[id]
@@ -883,7 +890,7 @@ local function run(G, idx, query, opts)
         end
         if possible[f] then return G:computed_calls(id, possible[f]) end
     end
-    local computed_limited = false
+    local computed_limited, display_limited = false, false
     for _, ids in ipairs({ seeds, spine }) do
         for _, id in ipairs(ids) do
             local sites = computed_calls(id) or {}
@@ -891,7 +898,7 @@ local function run(G, idx, query, opts)
             for _, site in ipairs(sites) do
                 if not site.registry then
                     if #dynamic >= reports.MAX_PATH_BREAKPOINTS then
-                        breakpoints.truncated = true
+                        display_limited = true
                         break
                     end
                     dynamic[#dynamic + 1] = { status = 'unresolved', from = id, source = id, path = { id },
@@ -900,6 +907,39 @@ local function run(G, idx, query, opts)
             end
         end
     end
+    -- Inspect only expanded Lua prefixes of disconnected pairs. Share reads
+    -- across roots and bound extra work independently of the BFS frontier.
+    local prefix_files, prefix_bytes, inspected = 0, 0, {}
+    local function inspect_prefixes(search)
+        if search.prefixes.limited then computed_limited = true end
+        for _, prefix in ipairs(search.prefixes) do
+            control.check()
+            local id = prefix.path[#prefix.path]
+            if not is_seed[id] and not on_spine[id] and not inspected[id] then
+                local f = G.node_file[id]
+                local size = G.files[f].size or 0
+                if possible[f] == nil then
+                    if prefix_files >= 8 or prefix_bytes + size > 524288 then
+                        computed_limited = true
+                        goto next_prefix
+                    end
+                    prefix_files = prefix_files + 1
+                    prefix_bytes = prefix_bytes + size
+                end
+                inspected[id] = computed_calls(id) or {}
+                if inspected[id].truncated then computed_limited = true end
+            end
+            for _, site in ipairs(inspected[id] or {}) do
+                if not site.registry then
+                    search.sites[#search.sites + 1] = { path = prefix.path, hops = prefix.hops,
+                        evidence = { source = id, line = site.line, call = site.expression, reason = 'dynamic member call' } }
+                end
+            end
+            ::next_prefix::
+        end
+    end
+    local breakpoints = reports.path_breakpoints(G.report, G, searches, connected, inspect_prefixes)
+    if display_limited then breakpoints.truncated = true end
     if computed_limited then
         G.stats.resolution.counts_limited = true
         breakpoints.truncated = true

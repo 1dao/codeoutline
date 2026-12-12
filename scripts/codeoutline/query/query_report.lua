@@ -36,26 +36,31 @@ function M.new(limit)
     return report
 end
 
+function M.prefix(prev, root, via, source)
+    local path, hops = { source }, {}
+    while source ~= root do
+        table.insert(hops, 1, via and via[source] or { kind = 'call' })
+        source = prev[source]
+        table.insert(path, 1, source)
+    end
+    return { path = path, hops = hops }
+end
+
 -- Capture only evidence already produced by a failed BFS. The predecessor
 -- table is not retained, and this never loads edges or parses another file.
 function M.capture_paths(report, prev, root, via)
     local result = {}
     for _, entry in ipairs(report.entries) do
         if entry.reason and not entry.target and prev[entry.source] then
-            local path, id = { entry.source }, entry.source
-            while id ~= root do
-                id = prev[id]
-                table.insert(path, 1, id)
-            end
-            local hops = {}
-            for i = 2, #path do hops[#hops + 1] = via and via[path[i]] or { kind = 'call' } end
-            result[#result + 1] = { evidence = entry, path = path, hops = hops }
+            local site = M.prefix(prev, root, via, entry.source)
+            site.evidence = entry
+            result[#result + 1] = site
         end
     end
     return result
 end
 
-function M.path_breakpoints(report, G, searches, connected)
+function M.path_breakpoints(report, G, searches, connected, inspect_prefixes)
     local candidates = {}
     for _, search in ipairs(searches) do
         local goal
@@ -64,6 +69,7 @@ function M.path_breakpoints(report, G, searches, connected)
             if not (connected[target] and connected[target][search.root]) then goal = target; break end
         end
         if goal or search.single then
+            if goal and inspect_prefixes then inspect_prefixes(search) end
             for _, site in ipairs(search.sites) do
                 local e = site.evidence
                 local priority = e.reason:find('dynamic', 1, true) and 3

@@ -92,6 +92,9 @@ For Lua starting symbols and connecting paths, Explore reports computed calls
 such as `self.handlers[key](data)` with the source line and a bounded expression.
 These unresolved sites do not create call edges. Registry diagnostics take
 precedence when they already describe the same site.
+For disconnected pairs, Explore also checks up to 32 expanded Lua symbols per
+search root, with at most eight extra files and 512 KiB of indexed source per
+query. Skipped checks mark breakpoint coverage and resolution counts as limited.
 
 Explore counts distinct direct callers and callees by symbol ID, their files,
 and indexed call sites across all loaded edges before limiting the list to ten

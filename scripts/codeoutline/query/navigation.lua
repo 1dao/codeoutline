@@ -1307,8 +1307,78 @@ local function definition_tags(V, f, c, candidates, rank, definition)
     return result, info.truncated
 end
 
+-- Follow a documented parameter field into a local alias. Only inspect the
+-- current document and a bounded chain of sibling class modules.
+local function documented_field_methods(V, f, doc, T, binding, site)
+    local i = binding.token
+    if binding.hint ~= '?' or T:text(i - 1) ~= 'local' or T:text(i + 1) ~= '='
+        or T.k[i + 2] ~= 'id' or T:text(i + 3) ~= '.' or T.k[i + 4] ~= 'id' then return end
+    if not T.s[i + 5] then return end
+    if T:line(i + 5) == T:line(i + 4) and T:text(i + 5) ~= ';' then return end
+    local bindings = require('codeoutline.analysis.lua.lua_bindings')
+    local name, field = T:text(i + 2), T:text(i + 4)
+    local param = bindings.local_declaration(T, name, T.s[i] - 1)
+    if not param or not param.parameter then return end
+    for _, key in ipairs({ name, site.recv }) do
+        local start = key == name and param.token or i
+        for _, write in ipairs(T.lua_bindings[key]) do
+            if write.assignment and write.token > start and T.s[write.token] - 1 < site.first then return end
+        end
+    end
+    local source = doc.source
+    local before = source:sub(math.max(1, T.s[param.a] - 4096), T.s[param.a] - 1)
+    local class
+    for line in before:gmatch('[^\r\n]+') do
+        if not line:match('^%s*%-%-%-') then
+            if line:find('%S') then class = nil end
+        else
+            class = line:match('@param%s+' .. name .. '%s+([%w_]+)%f[%s%z]') or class
+        end
+    end
+    if not class then return end
+    local first = source:find('%-%-%-@class%s+' .. class .. '%f[^%w_]')
+    if not first then return end
+    local owner
+    for line in source:sub(first, first + 16383):gmatch('[^\r\n]+') do
+        if not line:match('^%s*%-%-%-') then break end
+        if line:find('@class', 1, true) and line:match('@class%s+([%w_]+)') ~= class then break end
+        owner = line:match('@field%s+' .. field .. '%s+([%w_]+)%f[%s%z]')
+        if owner then break end
+    end
+    local dir = V.files[f].path:match('^(.*/)') or ''
+    for depth = 1, 4 do
+        if not owner then return end
+        control.check()
+        local ids = {}
+        for index, id in ipairs(V.by_name[site.name]) do
+            if index % 128 == 0 then control.check() end
+            local node = V.nodes[id]
+            if V.files[V.node_file[id]].language == 'lua' and node.kind == 'method'
+                and node.qualified == owner .. ':' .. site.name then
+                ids[#ids + 1] = id
+                if #ids >= M.MAX_RESULTS then return ids, true end
+            end
+        end
+        if #ids > 0 then return ids end
+        local file = V.file_index[dir .. owner .. '.lua']
+        if not file or (V.files[file].size or 0) > M.MAX_FILE_BYTES then return end
+        local base = source_doc(V, file)
+        owner = base and base.source:sub(1, 4096):match('%-%-%-@class%s+' .. owner .. '%s*:%s*([%w_]+)')
+    end
+end
+
 local function supported_member_tag(V, f, c, id)
-    if V.files[f].language ~= 'lua' or not c.recv then return false end
+    if not c.recv then return false end
+    local language = V.files[f].language
+    if language == 'javascript' or language == 'typescript' then
+        local member = V.nodes[id]
+        if V.node_file[id] ~= f or not member.parent then return false end
+        local owner = V.files[f].nodes[member.parent]
+        if owner.kind ~= 'class' or owner.name ~= c.recv then return false end
+        local doc, hit = locate(V, id)
+        return hit and doc.source:sub(hit.start_byte + 1, hit.name_start):find('%f[%w_$]static%f[^%w_$]') ~= nil
+    end
+    if language ~= 'lua' then return false end
     if c.receiver_origin then return true end
     local bindings = require('codeoutline.analysis.lua.lua_bindings')
     local _, source_tokens = M.full(V, f)
@@ -1438,6 +1508,14 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
             local _, T = M.full(V, f)
             local binding = T and require('codeoutline.analysis.lua.lua_bindings').local_declaration(T, c.recv, c.first)
             if binding and binding.parameter then return {} end
+            if binding and (c.kind == 'member_call' or c.kind == 'member_symbol') then
+                local methods, limited = documented_field_methods(V, f, doc, T, binding, c)
+                if methods then
+                    local result = {}
+                    for _, id in ipairs(methods) do result[#result + 1] = (location(V, id)) end
+                    return result, limited
+                end
+            end
         end
         local ids, truncated = definition_tags(V, f, c, nil, rank, true)
         local result = {}
@@ -1521,10 +1599,11 @@ local dispatch_literal_apis = {
     ['cluster.call'] = true, ['cluster.send'] = true,
     ['dservice.call'] = true, ['dservice.send'] = true,
 }
-local function dispatch_literal_call(name)
+local function dispatch_literal_call(name, language)
     if not name then return false end
     local leaf, indexed = name:gsub('%[%]$', '')
     if not leaf:match('^[%w_$]+$') then
+        if language ~= 'lua' and (leaf:match('%.publish$') or leaf:match('%.subscribe$')) then return true end
         return dispatch_literal_apis[(name:gsub(':', '.'))] == true
     end
     leaf = leaf:gsub('(%l)(%u)', '%1_%2'):lower()
@@ -1584,8 +1663,12 @@ local function lexical_locations(V, ids, query, origin, offset, origin_call)
                         if not offsets[first] and (file ~= origin or offset < first or offset >= last)
                             and lexical_literal(T, i, record.language) == query then
                             local comparison = T:text(i - 1) == '==' or T:text(i + 1) == '=='
+                            if record.language == 'javascript' or record.language == 'typescript' then
+                                comparison = comparison or T:text(i - 1) == '===' or T:text(i + 1) == '==='
+                                    or T:text(i - 1) == '=' and T:text(i - 2) == '=='
+                            end
                             local call = not comparison and literal_call(T, i, record.language)
-                            if comparison or call ~= origin_call and dispatch_literal_call(call) then
+                            if comparison or call ~= origin_call and dispatch_literal_call(call, record.language) then
                                 offsets[first] = true
                                 local matches = comparison and comparisons or dispatches
                                 if #matches < 20 then
@@ -1621,7 +1704,7 @@ local function lexical_definition(req, V, c, f, offset, deadline, allow_tags)
             end
         end
     end
-    if not c and not dispatch_literal_call(origin_call) then return nil end
+    if not c and not dispatch_literal_call(origin_call, V.files[f].language) then return nil end
     if not query or #query > 256 or not query:find('[%w_]') then return nil end
     local ok, hits = pcall(req.bm25_definition, V.idx, query, deadline, c and c.recv)
     if not ok then

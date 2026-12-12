@@ -115,6 +115,64 @@ const indexed = async (client) => {
     assert.ok(client.notifications.some((msg) => msg.params?.value?.kind === 'end'), client.logs());
 };
 
+test('LSP follows an annotated Lua parameter field through a local alias and base class', async (t) => {
+    const client = await start(t);
+    const caller = join(client.project, 'caller.lua');
+    const base = join(client.project, 'Remote.lua');
+    const target = join(client.project, 'extension.lua');
+    const source = [
+        '---@class Request', '---@field client Remote', '---@param req Request',
+        'function handle(req)', '    local client = req.client', '    client:refresh()', 'end',
+    ];
+    await writeFile(caller, source.join('\n'));
+    await writeFile(base, '---@class Remote:Client\nlocal Remote = {}\nreturn Remote\n');
+    await writeFile(target, 'local Client = require "Client"\nfunction Client:refresh() end\n');
+    await writeFile(join(client.project, 'other.lua'), 'function Other:refresh() end\n');
+    await initialize(client, [client.project]);
+    await indexed(client);
+    const lookup = () => client.request('textDocument/definition', {
+        textDocument: { uri: pathToFileURL(caller).href }, position: { line: 5, character: 12 },
+    });
+    const hits = await lookup();
+    assert.deepEqual(hits.map((hit) => [fileURLToPath(hit.uri), hit.range.start.line]), [[target, 1]]);
+    client.notify('textDocument/didOpen', { textDocument: {
+        uri: pathToFileURL(base).href, languageId: 'lua', version: 1, text: '---@class Remote\nlocal Remote = {}\n',
+    } });
+    assert.deepEqual(await lookup(), []);
+});
+
+test('LSP recognizes local static methods and qualified publish calls across languages', async (t) => {
+    const client = await start(t, { isolatedCache: true });
+    const files = {
+        'caller.ts': ['class Controller { static execute() {} }', 'Controller.execute();', "bus.publish('ts_topic');"],
+        'receiver.ts': ['function handle(topic: string) {', "    if (topic === 'ts_topic') return;", "    bus.subscribe('ts_topic');", '}'],
+        'caller.py': ["bus.publish('py_topic')", "log.send('py_topic')"],
+        'receiver.py': ['def handle(topic):', "    if topic == 'py_topic': return", "    subscribe('py_topic')"],
+    };
+    for (const [name, lines] of Object.entries(files)) await writeFile(join(client.project, name), lines.join('\n'));
+    await initialize(client, [client.project]);
+    await indexed(client);
+    const lookup = async (name, line, token) => {
+        const hits = await client.request('textDocument/definition', {
+            textDocument: { uri: pathToFileURL(join(client.project, name)).href },
+            position: { line, character: files[name][line].indexOf(token) },
+        });
+        return hits.map((hit) => [fileURLToPath(hit.uri), hit.range.start.line]);
+    };
+    assert.deepEqual(await lookup('caller.ts', 1, 'execute'), [[join(client.project, 'caller.ts'), 0]]);
+    for (const [ext, line] of [['ts', 2], ['py', 0]]) {
+        const receiver = join(client.project, 'receiver.' + ext);
+        const deadline = Date.now() + 7500;
+        let hits = [];
+        while (!hits.length && Date.now() < deadline) {
+            hits = await lookup('caller.' + ext, line, ext + '_topic');
+            if (!hits.length) await new Promise((resolve) => setTimeout(resolve, 30));
+        }
+        assert.deepEqual(hits, [[receiver, 1], [receiver, 2]], client.logs());
+    }
+    assert.deepEqual(await lookup('caller.py', 1, 'py_topic'), []);
+});
+
 test('LSP Lua calls respect parameter shadowing and genuine recursion', async (t) => {
     const client = await start(t);
     const source = [

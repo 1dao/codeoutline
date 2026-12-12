@@ -1428,10 +1428,15 @@ function key() end
         end
         local G, idx = project(files)
         local output = explore.run(G, idx, 'target')
-        spec.contains(output, '12 unique callers, 24 call sites, 12 files, 10 shown, 2 omitted')
+        local totals = assert(output:find('12 unique callers, 24 call sites, 12 files', 1, true))
+        local list = assert(output:find('called by:', 1, true))
+        spec.truthy(totals < list)
+        spec.truthy(output:find('0 unique callees', 1, true) < list)
+        spec.contains(output, '(10 shown, 2 omitted)')
         spec.contains(output, '[2 sites]')
         output = explore.run(G, idx, 'entry12')
-        spec.contains(output, '1 unique callee, 2 call sites, 1 file, 1 shown')
+        spec.contains(output, '1 unique callee, 2 call sites, 1 file')
+        spec.contains(output, '[2 sites] (1 shown)')
     end)
     spec.it('labels retained function values instead of calling them callees', function()
         local G, idx = project({ ['refs.ts'] = 'export function handle() {}\n'
@@ -1441,7 +1446,7 @@ function key() end
             .. '  2 function register - starting symbol')
         output = explore.run(G, idx, 'handle')
         spec.contains(output, '  2 function register - incoming [ref] of handle\n  3 function invoke - caller of handle')
-        spec.contains(output, '1 unique caller, 1 call site, 1 file, 1 shown, 1 other edge')
+        spec.contains(output, '1 unique caller, 1 call site, 1 file, 1 other edge')
     end)
     spec.it('preserves reference labels beyond the direct neighbor cap', function()
         local names, declarations = {}, {}

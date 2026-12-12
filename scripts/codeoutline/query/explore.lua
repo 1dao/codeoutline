@@ -516,12 +516,14 @@ local function neighbor_list(G, edges, incoming)
     if other > 0 then title = incoming and 'incoming relationships' or 'outgoing relationships' end
     local summary = table.concat({
         counted(unique, incoming and 'unique caller' or 'unique callee'),
-        counted(sites, 'call site'), counted(file_count, 'file'), shown .. ' shown',
+        counted(sites, 'call site'), counted(file_count, 'file'),
     }, ', ')
-    if shown < unique then summary = summary .. ', ' .. (unique - shown) .. ' omitted' end
     if other > 0 then summary = summary .. ', ' .. counted(other, 'other edge') end
     if G.incomplete then summary = summary .. ', partial scan' end
-    rows.line = '  ' .. title .. ': ' .. (#labels > 0 and table.concat(labels, ', ') or '-') .. ' (' .. summary .. ')'
+    local display = shown .. ' shown'
+    if shown < unique then display = display .. ', ' .. (unique - shown) .. ' omitted' end
+    rows.summary = '  ' .. summary
+    rows.line = '  ' .. title .. ': ' .. (#labels > 0 and table.concat(labels, ', ') or '-') .. ' (' .. display .. ')'
     rows.files, rows.capped = files, capped
     return rows
 end
@@ -1074,6 +1076,8 @@ local function run(G, idx, query, opts)
         if #n.incoming > 0 or #n.outgoing > 0 then
             if not started then emit('\n## Callers / callees'); started = true end
             emit(G.nodes[id].qualified .. ':', location_refs({ G.node_file[id] }))
+            emit(n.incoming.summary)
+            emit(n.outgoing.summary)
             emit(n.incoming.line, location_refs(n.incoming.files))
             emit(n.outgoing.line, location_refs(n.outgoing.files))
         end

@@ -191,8 +191,11 @@ test('LSP Lua calls respect parameter shadowing and genuine recursion', async (t
             textDocument: { uri }, position: { line, character: source[line].lastIndexOf(`${name}()`) + 1 },
         });
         const character = line === 3 ? source[line].indexOf(name) : source[line].indexOf(`(${name})`) + 1;
-        assert.deepEqual(definition, [{ uri, range: { start: { line, character },
-            end: { line, character: character + name.length } } }]);
+        assert.equal(definition.length, 1);
+        assert.equal(fileURLToPath(definition[0].uri), path);
+        assert.deepEqual(definition[0].range, {
+            start: { line, character }, end: { line, character: character + name.length },
+        });
     }
 });
 

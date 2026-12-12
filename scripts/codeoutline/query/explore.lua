@@ -466,41 +466,64 @@ local function bm25_seeds(G, idx, filters, lookup, match)
     return ranked, {state = state, matches = #ranked, match = match}
 end
 
--- Direct neighbors of one seed, capped exactly like the rendered list. Entries
--- keep ids and relationship labels so the neighbor section and the file/symbol set
--- are built from one scan.
-local function seed_neighbors(G, id)
-    local callers, callees, incoming, outgoing, capped = {}, {}, {}, {}, false
-    local seen_in, seen_out = {}, {}
-    local caller_files, callee_files, incoming_special, outgoing_special = {}, {}, false, false
-    local inn, out = G.inn[id] or {}, G.out[id] or {}
-    for i = 1, #inn, graph.EDGE do
-        local src = inn[i]
-        local tag, key = edge_label(inn[i + 2]), src .. ':' .. inn[i + 2]
-        if not seen_in[key] and #callers < M.LIST_CAP then
-            seen_in[key] = true; caller_files[#caller_files + 1] = G.node_file[src]
-            incoming_special = incoming_special or tag ~= nil
-            callers[#callers + 1] = string.format('%s (%s:%d)', G.nodes[src].name, G.files[G.node_file[src]].path, inn[i + 1])
-                .. (tag and (' [' .. tag .. ']') or '')
-            incoming[#incoming + 1] = { id = src, tag = tag }
-        elseif not seen_in[key] then capped = true
+-- Count direct calls across the loaded edges, independently of the display cap.
+-- A function value or possible dispatch must never inflate direct call counts.
+local function counted(n, noun)
+    return n .. ' ' .. noun .. (n == 1 and '' or 's')
+end
+
+local function neighbor_list(G, edges, incoming)
+    local rows, files, seen, direct, file_seen = {}, {}, {}, {}, {}
+    local unique, sites, file_count, other, shown = 0, 0, 0, 0, 0
+    local capped = false
+    for i = 1, #edges, graph.EDGE do
+        if (i - 1) % (128 * graph.EDGE) == 0 then control.check() end
+        local id, tag = edges[i], edge_label(edges[i + 2])
+        local f = G.node_file[id]
+        local key = tag and (id .. ':' .. tag) or id
+        if tag then
+            other = other + 1
+        else
+            sites = sites + 1
+            if not file_seen[f] then
+                file_seen[f] = true
+                file_count = file_count + 1
+            end
+            if not direct[id] then unique = unique + 1 end
+            direct[id] = (direct[id] or 0) + 1
+        end
+        if not seen[key] then
+            if #rows < M.LIST_CAP then
+                seen[key] = true
+                files[#files + 1] = f
+                rows[#rows + 1] = { id = id, tag = tag, line = edges[i + 1] }
+                if not tag then shown = shown + 1 end
+            else
+                capped = true
+            end
         end
     end
-    for i = 1, #out, graph.EDGE do
-        local dst = out[i]
-        local tag, key = edge_label(out[i + 2]), dst .. ':' .. out[i + 2]
-        if not seen_out[key] and #callees < M.LIST_CAP then
-            seen_out[key] = true; callee_files[#callee_files + 1] = G.node_file[dst]
-            outgoing_special = outgoing_special or tag ~= nil
-            callees[#callees + 1] = G.nodes[dst].name .. ' (' .. graph.where(G, dst) .. ')'
-                .. (tag and (' [' .. tag .. ']') or '')
-            outgoing[#outgoing + 1] = { id = dst, tag = tag }
-        elseif not seen_out[key] then capped = true
-        end
+    local labels = {}
+    for _, row in ipairs(rows) do
+        local id = row.id
+        local location = incoming and (G.files[G.node_file[id]].path .. ':' .. row.line) or graph.where(G, id)
+        local label = G.nodes[id].name .. ' (' .. location .. ')'
+        if row.tag then label = label .. ' [' .. row.tag .. ']'
+        elseif direct[id] > 1 then label = label .. ' [' .. direct[id] .. ' sites]' end
+        labels[#labels + 1] = label
     end
-    return { callers = callers, callees = callees, caller_files = caller_files, callee_files = callee_files,
-        incoming_special = incoming_special, outgoing_special = outgoing_special, capped = capped,
-        sites = math.floor(#inn / graph.EDGE), incoming = incoming, outgoing = outgoing }
+    local title = incoming and 'called by' or 'calls'
+    if other > 0 then title = incoming and 'incoming relationships' or 'outgoing relationships' end
+    local summary = table.concat({
+        counted(unique, incoming and 'unique caller' or 'unique callee'),
+        counted(sites, 'call site'), counted(file_count, 'file'), shown .. ' shown',
+    }, ', ')
+    if shown < unique then summary = summary .. ', ' .. (unique - shown) .. ' omitted' end
+    if other > 0 then summary = summary .. ', ' .. counted(other, 'other edge') end
+    if G.incomplete then summary = summary .. ', partial scan' end
+    rows.line = '  ' .. title .. ': ' .. (#labels > 0 and table.concat(labels, ', ') or '-') .. ' (' .. summary .. ')'
+    rows.files, rows.capped = files, capped
+    return rows
 end
 
 -- The file/symbol set: everything this query already found, grouped by file,
@@ -844,8 +867,10 @@ local function run(G, idx, query, opts)
     -- One scan per seed feeds both the neighbor section and the file/symbol set.
     local neighbors, neighbor_capped, named = {}, false, {}
     for _, id in ipairs(seeds) do
-        neighbors[id] = seed_neighbors(G, id)
-        neighbor_capped = neighbor_capped or neighbors[id].capped
+        local incoming = neighbor_list(G, G.inn[id] or {}, true)
+        local outgoing = neighbor_list(G, G.out[id] or {}, false)
+        neighbors[id] = { incoming = incoming, outgoing = outgoing }
+        neighbor_capped = neighbor_capped or incoming.capped or outgoing.capped
     end
     for _, f in ipairs(named_files) do named[f] = true end
 
@@ -996,22 +1021,16 @@ local function run(G, idx, query, opts)
     end
 
     -- Section 3: neighbors of the named symbols.
-    local rel = {}
+    omitted = omitted or neighbor_capped
+    local started = false
     for _, id in ipairs(seeds) do
         local n = neighbors[id]
-        omitted = omitted or n.capped
-        if #n.callers > 0 or #n.callees > 0 then
-            rel[#rel + 1] = { line = G.nodes[id].qualified .. ':', files = { G.node_file[id] } }
-            rel[#rel + 1] = { line = string.format('  %s%s: %s', n.incoming_special and 'incoming relationships' or 'called by',
-                n.sites > #n.callers and string.format(n.incoming_special and ' (%d sites)' or ' (%d call sites)', n.sites) or '',
-                #n.callers > 0 and table.concat(n.callers, ', ') or '-'), files = n.caller_files }
-            rel[#rel + 1] = { line = '  ' .. (n.outgoing_special and 'outgoing relationships' or 'calls') .. ': '
-                .. (#n.callees > 0 and table.concat(n.callees, ', ') or '-'), files = n.callee_files }
+        if #n.incoming > 0 or #n.outgoing > 0 then
+            if not started then emit('\n## Callers / callees'); started = true end
+            emit(G.nodes[id].qualified .. ':', location_refs({ G.node_file[id] }))
+            emit(n.incoming.line, location_refs(n.incoming.files))
+            emit(n.outgoing.line, location_refs(n.outgoing.files))
         end
-    end
-    if #rel > 0 then
-        emit('\n## Callers / callees')
-        for _, entry in ipairs(rel) do emit(entry.line, location_refs(entry.files)) end
     end
 
     -- Section 4: pointers for everything that matched but was not shown.

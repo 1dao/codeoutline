@@ -1370,6 +1370,18 @@ spec.describe('agent exploration contract', function()
         spec.equal(info.symbol_set.omitted, false); spec.equal(info.symbol_set_limited, false)
         spec.nil_value(table.concat(coverage.summarize(info).reasons, ','):find('symbol_set_limited', 1, true))
     end)
+    spec.it('counts direct sites and distinct neighbors across the display cap', function()
+        local files = { ['target.lua'] = 'function target() end' }
+        for i = 1, 12 do
+            files[i .. '.lua'] = 'function entry' .. i .. '() target() target() end'
+        end
+        local G, idx = project(files)
+        local output = explore.run(G, idx, 'target')
+        spec.contains(output, '12 unique callers, 24 call sites, 12 files, 10 shown, 2 omitted')
+        spec.contains(output, '[2 sites]')
+        output = explore.run(G, idx, 'entry12')
+        spec.contains(output, '1 unique callee, 2 call sites, 1 file, 1 shown')
+    end)
     spec.it('labels retained function values instead of calling them callees', function()
         local G, idx = project({ ['refs.ts'] = 'export function handle() {}\n'
             .. 'export function register() { saveCallback(handle); }\nexport function invoke() { handle(); }\n' })
@@ -1378,6 +1390,7 @@ spec.describe('agent exploration contract', function()
             .. '  2 function register - starting symbol')
         output = explore.run(G, idx, 'handle')
         spec.contains(output, '  2 function register - incoming [ref] of handle\n  3 function invoke - caller of handle')
+        spec.contains(output, '1 unique caller, 1 call site, 1 file, 1 shown, 1 other edge')
     end)
     spec.it('preserves reference labels beyond the direct neighbor cap', function()
         local names, declarations = {}, {}

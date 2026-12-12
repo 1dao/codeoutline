@@ -88,6 +88,12 @@ for their declarations. The overview uses at most 20% of the output budget
 up to 3072 bytes and reports omitted files and symbols. `symbol_set_limited` marks any
 of these limits; rows dropped from the set alone do not set `output_truncated`.
 
+Explore counts distinct direct callers and callees by symbol ID, their files,
+and indexed call sites across all loaded edges before limiting the list to ten
+rows per direction. Shown and omitted counts refer to direct symbols. Tagged
+relationships share the row limit and count separately as other edges.
+A partial scan can miss additional relationships.
+
 Explore labels non-call hops in relationship paths and neighbor lists. `[ref]`
 means retaining or passing a function value; it does not prove execution.
 `[possible implementation]`, `[possible event]` and configured callback/event

@@ -3255,6 +3255,22 @@ int luaopen_example_empty(lua_State *L) { return 0; }
             spec.equal(prefix, case[3], case.path)
         end
     end)
+    spec.it('skips the forwarding wrapper but keeps another same-file command definition', function()
+        local path = 'forward_command.lua'
+        local call = '    return dispatch("Alias", "fetchRecord")'
+        nav_write(path, 'function Wrapper.fetchRecord()\n' .. call .. '\nend\n'
+            .. 'function Handler.fetchRecord() end\n')
+        service.refresh(nav_root, { cache_path = nav_root .. '/cache.idx', lister = 'walk' })
+        local hits = { { path = path, symbol = 'Wrapper.fetchRecord', kind = 'function', start_line = 1 } }
+        local req = { method = 'lsp_definition', uri = nav_uri(path),
+            position = { line = 1, character = call:find('fetchRecord', 1, true) },
+            bm25_definition = function() return hits end }
+        spec.equal(#nav(req), 0)
+        hits[2] = { path = path, symbol = 'Handler.fetchRecord', kind = 'function', start_line = 4 }
+        local found = nav(req)
+        spec.equal(#found, 1)
+        spec.equal(found[1].range.start.line, 3)
+    end)
     spec.it('promotes member definitions ahead of BM25 callers without losing ranked hits', function()
         local path = 'rank_member.lua'
         nav_write(path, 'function invoke(obj) local item = obj.value; item:refreshRanked() end\n'

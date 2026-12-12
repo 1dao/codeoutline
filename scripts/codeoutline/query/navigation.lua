@@ -1764,10 +1764,19 @@ local function lexical_definition(req, V, c, f, offset, deadline)
     local others = {}
     for _, id in ipairs(ids) do
         local node = V.nodes[id]
+        -- A forwarded command may repeat the enclosing wrapper's own name.
+        -- Keep other definitions in this file and actual recursive calls.
+        if not c and node.name == query and V.node_file[id] == f then
+            local _, hit = locate(V, id)
+            if hit and hit.start_byte and hit.end_byte and hit.start_byte <= offset and offset < hit.end_byte then
+                goto next_hit
+            end
+        end
         local definition = node.name == query and not is_decl(node)
             and (not c or c.kind ~= 'member_call' or DECLARABLE[node.kind] or node.kind == 'constructor')
         if definition then locations[#locations + 1] = (location(V, id))
         else others[#others + 1] = id end
+        ::next_hit::
     end
     if not c and #locations == 0 then
         local literals, limited = lexical_locations(V, ids, query, f, offset, origin_call)

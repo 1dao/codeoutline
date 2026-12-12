@@ -871,7 +871,11 @@ local function run(G, idx, query, opts)
         if rec.language ~= 'lua' then return end
         if possible[f] == nil then
             local source = checked_source(idx, rec.path)
-            possible[f] = source:find(']', 1, true) and source or false
+            -- A computed call needs an argument list after the closing bracket.
+            -- Leave intervening Lua comments to the tokenizer.
+            local close = source:find(']', 1, true)
+            local candidate = close and (source:find(']%s*%(', close) or source:find(']%s*%-%-', close))
+            possible[f] = candidate and source or false
         end
         if possible[f] then return G:computed_calls(id, possible[f]) end
     end

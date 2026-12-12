@@ -1370,6 +1370,23 @@ spec.describe('agent exploration contract', function()
         spec.equal(info.symbol_set.omitted, false); spec.equal(info.symbol_set_limited, false)
         spec.nil_value(table.concat(coverage.summarize(info).reasons, ','):find('symbol_set_limited', 1, true))
     end)
+    spec.it('skips binding parses for ordinary subscripts and preserves computed calls across trivia', function()
+        local root = tmp_root .. '/computed_prefilter'
+        local opts = { cache_path = root .. '/cache.idx', lister = 'walk' }
+        write(root .. '/lookup.lua', 'function lookup(k) return data[k], items[1], map[keys[k]] end\n')
+        for i, gap in ipairs({ '\n  ', ' -- comment\n', ' --[=[ comment ]=] ' }) do
+            write(root .. '/route' .. i .. '.lua', 'function route' .. i .. '(k) return handlers[keys[k]]' .. gap .. '(k) end\n')
+        end
+        local _, info = svc.explore(root, 'lookup', opts)
+        spec.equal(info.query_stats.ordinary.parses, 0)
+        spec.equal(#info.path_breakpoints, 0)
+        for i = 1, 3 do
+            local _, result = svc.explore(root, 'route' .. i, opts)
+            spec.equal(#result.path_breakpoints, 1)
+            spec.equal(result.path_breakpoints[1].reason, 'dynamic member call')
+        end
+        svc.forget(root)
+    end)
     spec.it('reports computed Lua calls on demand without inventing target edges', function()
         local source = [[function route(key, data)
     -- handlers[fake](data)

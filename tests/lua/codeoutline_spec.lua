@@ -1400,6 +1400,16 @@ function key() end
         spec.truthy(info.path_breakpoints_truncated)
         spec.truthy(info.query_stats.resolution.counts_limited)
     end)
+    spec.it('bounds computed expressions at a UTF-8 boundary before collapsing whitespace', function()
+        local prefix = 'self.handlers[k]("'
+        local source = 'function route(k) ' .. prefix .. string.rep('a', 159 - #prefix)
+            .. '中文' .. string.rep(' ', 65536) .. '") end'
+        local rec = ci.parse('route.lua', source, { ordinary_bindings = true })
+        spec.equal(rec.computed_calls[1][1].expression, prefix .. string.rep('a', 159 - #prefix) .. '...')
+        source = 'function route(k) handlers[k](' .. string.rep(' ', 65536) .. 'data) end'
+        rec = ci.parse('route.lua', source, { ordinary_bindings = true })
+        spec.equal(rec.computed_calls[1][1].expression, 'handlers[k]( ...')
+    end)
     spec.it('reports collection limits even when registry diagnostics merge repeated calls', function()
         local prefix = 'local function leaf() end\nlocal handlers = { go = leaf }\nfunction route(k) '
         for _, count in ipairs({ 5, 6 }) do

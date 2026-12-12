@@ -8,6 +8,7 @@
 
 local xscan = require('codeoutline.parsing.xscan')
 local common = require('codeoutline.parsing.common')
+local text = require('codeoutline.shared.text')
 
 local M = {}
 local MAX_COMPUTED_SITES = 5
@@ -63,6 +64,18 @@ local function name_chain_left(T, x)
         y = y - 2
     end
     return table.concat(parts), y
+end
+
+-- Bound the source slice before normalizing whitespace, even for a call
+-- containing an entire table or anonymous function as an argument.
+local function computed_site(T, bracket, last)
+    local first = bracket - 1
+    while is(T, first - 1, '.') and T.k[first - 2] == 'id' do first = first - 2 end
+    local start, finish = T.s[first], T.e[last]
+    local limit = 160
+    local expression = T.src:sub(start, math.min(finish, start + limit))
+    if #expression > limit then expression = text.prefix(expression, limit) .. '...' end
+    return { bracket = bracket, line = T:line(first), expression = expression:gsub('%s+', ' ') }
 end
 
 -- The unmatched '{' enclosing token i, if any (table constructor).
@@ -194,14 +207,12 @@ function M.parse(path, src, language, opts)
             local close, owner = T.m[i], parent_at(i)
             if owner and close and close > i + 1 and is(T, close + 1, '(') and T.m[close + 1]
                 and not (close == i + 2 and (T.k[i + 1] == 'str' or T.k[i + 1] == 'num')) then
-                local _, first = name_chain_left(T, i - 1)
                 local calls = r.computed_calls or {}
                 r.computed_calls = calls
                 calls[owner] = calls[owner] or {}
                 local sites = calls[owner]
                 if #sites < MAX_COMPUTED_SITES then
-                    sites[#sites + 1] = { bracket = i, line = T:line(first),
-                        expression = common.sig(T, first, T.m[close + 1], 160) }
+                    sites[#sites + 1] = computed_site(T, i, T.m[close + 1])
                 else
                     sites.truncated = true
                 end

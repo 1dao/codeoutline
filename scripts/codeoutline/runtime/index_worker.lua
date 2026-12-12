@@ -89,7 +89,7 @@ end
 local gc_every = gc_option('CODEOUTLINE_LSP_GC_EVERY', 1, 0)
 local requests = 0
 local gc_delay_ms = gc_option('CODEOUTLINE_LSP_GC_DELAY_MS', 1, 0)
-local gc_step_kb = gc_option('CODEOUTLINE_LSP_GC_STEP_KB', 4096, 1)
+local gc_step_kb = gc_option('CODEOUTLINE_LSP_GC_STEP_KB', 8192, 1)
 local timer_gc = require('codeoutline.runtime.idle_gc').new({
     delay_ms = gc_delay_ms,
     busy = function() return active ~= nil or #queue > 0 end,

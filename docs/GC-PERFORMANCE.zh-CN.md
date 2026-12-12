@@ -4,7 +4,7 @@
 
 Agent 分析允许较长耗时，每次结束后执行完整 GC。LSP 等外部 worker 请求则先通过 RPC/post 回复，再注册单次 timer，空闲时推进一轮 GC 的一个步骤；未完成才注册下一次 timer。每个 worker 最多保留一个待执行 timer，新请求到来时撤销，挂起的前台任务存在时不回收，关闭时取消。没有待执行回收时仍保留原有空闲 GC，处理项目淘汰等情况。
 
-timer 在 worker 的 `__init` 中初始化，不创建额外线程或 GC 协程。默认延迟 1 ms、步长 4096。延迟只是最早到期时间，不保证实际 1 ms 唤醒；步长是 LuaJIT 的工作量参数，不是耗时上限。单个 GC 步骤或原子阶段仍不可抢占。
+timer 在 worker 的 `__init` 中初始化，不创建额外线程或 GC 协程。默认延迟 1 ms、步长 8192。延迟只是最早到期时间，不保证实际 1 ms 唤醒；步长是 LuaJIT 的工作量参数，不是耗时上限。单个 GC 步骤或原子阶段仍不可抢占。
 
 ## 配置
 
@@ -14,7 +14,7 @@ timer 在 worker 的 `__init` 中初始化，不创建额外线程或 GC 协程�
 |---|---:|---|
 | `CODEOUTLINE_LSP_GC_EVERY` | `1` | 每多少次 worker 回复触发回收；`0` 禁用主动调度，保留原有空闲 GC |
 | `CODEOUTLINE_LSP_GC_DELAY_MS` | `1` | 回复后 timer 延迟，毫秒 |
-| `CODEOUTLINE_LSP_GC_STEP_KB` | `4096` | 每次空闲回收的工作量参数 |
+| `CODEOUTLINE_LSP_GC_STEP_KB` | `8192` | 每次空闲回收的工作量参数 |
 | `CODEOUTLINE_MEMORY_POLICY` | `startup` | `default` 禁用加载期参数切换 |
 | `CODEOUTLINE_AGENT_GC` | `1` | `0` 禁用 Agent 操作后的完整 GC |
 

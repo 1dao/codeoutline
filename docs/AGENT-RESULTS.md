@@ -95,7 +95,9 @@ precedence when they already describe the same site.
 
 Explore counts distinct direct callers and callees by symbol ID, their files,
 and indexed call sites across all loaded edges before limiting the list to ten
-rows per direction. Shown and omitted counts refer to direct symbols. Tagged
+rows per direction. A reference with multiple targets counts as one ambiguous
+site, even when several references share a line. Its targets are possible callees.
+Shown and omitted counts refer to direct symbols. Tagged
 relationships share the row limit and count separately as other edges.
 A partial scan can miss additional relationships.
 

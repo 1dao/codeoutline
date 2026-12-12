@@ -514,10 +514,14 @@ local function neighbor_list(G, edges, incoming)
     end
     local title = incoming and 'called by' or 'calls'
     if other > 0 then title = incoming and 'incoming relationships' or 'outgoing relationships' end
+    local ambiguous = G.ambiguous_sites and G.ambiguous_sites[edges]
+    local role = incoming and 'caller' or 'callee'
+    if ambiguous then sites = sites - ambiguous.excess end
     local summary = table.concat({
-        counted(unique, incoming and 'unique caller' or 'unique callee'),
+        counted(unique, (ambiguous and 'possible ' or 'unique ') .. role),
         counted(sites, 'call site'), counted(file_count, 'file'),
     }, ', ')
+    if ambiguous then summary = summary .. ', ' .. counted(ambiguous.sites, 'ambiguous site') end
     if other > 0 then summary = summary .. ', ' .. counted(other, 'other edge') end
     if G.incomplete then summary = summary .. ', partial scan' end
     local display = shown .. ' shown'

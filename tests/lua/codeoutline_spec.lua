@@ -1454,6 +1454,17 @@ end]]
             spec.equal(info.path_breakpoints_truncated, count == 6)
         end
     end)
+    spec.it('counts ambiguous calls once per reference even on the same line', function()
+        local G, idx = project({
+            ['a.lua'] = 'function target() end',
+            ['b.lua'] = 'function target() end',
+            ['c.lua'] = 'function entry() target() target() end',
+        })
+        local output = explore.run(G, idx, 'entry')
+        spec.contains(output, '2 possible callees, 2 call sites, 2 files, 2 ambiguous sites')
+        output = explore.run(G, idx, 'path:a.lua name:target')
+        spec.contains(output, '1 possible caller, 2 call sites, 1 file, 2 ambiguous sites')
+    end)
     spec.it('counts direct sites and distinct neighbors across the display cap', function()
         local files = { ['target.lua'] = 'function target() end' }
         for i = 1, 12 do

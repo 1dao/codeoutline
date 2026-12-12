@@ -634,8 +634,18 @@ function M.query(symbols, opts)
     Q.stats.workspace = js_context.workspace_stats
     Q.stats.go = js_context.go_stats
     Q.stats.rust = js_context.rust_stats
-    local report = opts.explain and require('codeoutline.query.query_report').new() or nil
+    local reports = opts.explain and require('codeoutline.query.query_report')
+    local report = reports and reports.new() or nil
     Q.report = report
+    -- Count each ambiguous reference before its targets fan out into triples.
+    -- An incoming list sees only its own target, so it has no excess edges.
+    local function ambiguous_site(edges, excess)
+        Q.ambiguous_sites = Q.ambiguous_sites or {}
+        local counts = Q.ambiguous_sites[edges] or { sites = 0, excess = 0 }
+        counts.sites = counts.sites + 1
+        counts.excess = counts.excess + excess
+        Q.ambiguous_sites[edges] = counts
+    end
     if report then
         local add = report.add
         function report:add(entry)
@@ -776,7 +786,11 @@ function M.query(symbols, opts)
         if go_frameworks.incomplete then incomplete('go_framework_analysis_incomplete') end
         for _, i in ipairs(grouped[id] or {}) do
             control.check()
-            for _, dst in ipairs(targets(f, i, true) or {}) do
+            local matches = targets(f, i, true) or {}
+            if report and #matches > 1 and not reports.edge_label(rec.refs.kind[i]) then
+                ambiguous_site(edges, #matches - 1)
+            end
+            for _, dst in ipairs(matches) do
                 edges[#edges + 1] = dst
                 edges[#edges + 1] = rec.refs.line[i]
                 edges[#edges + 1] = rec.refs.kind[i]
@@ -920,9 +934,13 @@ function M.query(symbols, opts)
                         or alias_refs[i]
                         or (lua_evidence and lua_evidence[i] ~= '' and
                             (native_targets or lua_names[ref_names[i]] or lua_values[lua_evidence[i]]))) and froms[i] > 0 then
-                        for _, dst in ipairs(targets(f, i, wanted) or {}) do
+                        local matches = targets(f, i, wanted) or {}
+                        for _, dst in ipairs(matches) do
                             if wanted[dst] then
                                 push3(incoming, dst, symbols.id_of[f][froms[i]], refs.line[i], refs.kind[i])
+                                if report and #matches > 1 and not reports.edge_label(refs.kind[i]) then
+                                    ambiguous_site(incoming[dst], 0)
+                                end
                             end
                         end
                     end

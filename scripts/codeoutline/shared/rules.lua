@@ -45,16 +45,23 @@ local function dispatch(r, label)
         assert(r.kind == 'target', 'serviceArgument requires a target rule')
         position(r, 'serviceArgument', label)
     end
+    if r.targetPrefix ~= nil then
+        assert(label == 'rules' and r.kind == 'target' and r.language == 'lua'
+            and type(r.targetPrefix) == 'string' and r.targetPrefix:match('^[%a_][%w_]*$'),
+            label .. '.targetPrefix requires a shared Lua target rule and an identifier prefix')
+    end
     if r.kind == 'event' then
         call(r, 'register', label); position(r, 'keyArgument', label); position(r, 'handlerArgument', label)
     end
     local result = copy(r)
-    -- Declaration qualifiers restrict editor candidates, not graph inference.
+    -- Declaration qualifiers and prefixes apply to editor navigation.
     result.qualifiers = nil
+    result.targetPrefix = nil
     return result
 end
 local function definition(r, label)
     assert(type(r) == 'table', 'invalid ' .. label .. ' rule')
+    assert(r.targetPrefix == nil, label .. '.targetPrefix requires a shared Lua target rule')
     assert(r.language == nil or r.language == 'lua', label .. ' currently support language lua')
     call(r, 'call', label); position(r, 'argument', label)
     local result = copy(r)
@@ -94,6 +101,7 @@ function M.normalize(config)
             or { 'language', 'call', 'argument', 'targetKind', 'target', 'targetArgument', 'serviceArgument', 'targetPath' }
         local key = {}
         for _, f in ipairs(fields) do key[#key + 1] = tostring(r[f]) end
+        if consumer == 'definitions' then key[#key + 1] = r.targetPrefix or '' end
         if r.qualifiers then
             local q = {}; for name in pairs(r.qualifiers) do q[#q + 1] = name end; table.sort(q)
             key[#key + 1] = table.concat(q, ',')
@@ -117,7 +125,8 @@ function M.normalize(config)
             add('dispatch', d)
             local n = copy(d); n.shared = true
             if d.kind == 'event' then n.targetKind, n.target, n.targetArgument = 'call', d.register, d.keyArgument
-            elseif d.kind == 'target' then n.targetKind, n.qualifiers = 'declaration', qualifiers(r, 'rules')
+            elseif d.kind == 'target' then
+                n.targetKind, n.qualifiers, n.targetPrefix = 'declaration', qualifiers(r, 'rules'), r.targetPrefix
             else n.targetKind = 'callback' end
             add('definitions', n)
         end

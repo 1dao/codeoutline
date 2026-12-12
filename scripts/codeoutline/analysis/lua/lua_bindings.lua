@@ -727,6 +727,15 @@ function M.has_local_receiver(T, name, offset)
     return M.local_declaration(T, name, offset) ~= nil
 end
 
+function M.has_global_table_initializer(T, name, offset)
+    for _, binding in ipairs((T.lua_bindings or EMPTY)[name] or EMPTY) do
+        local first = T.s[binding.token] - 1
+        if first < offset and binding.assignment and T:text(binding.token + 2) == '{'
+            and not M.has_local_receiver(T, name, first) then return true end
+    end
+    return false
+end
+
 -- Shared query-time receiver resolution for completion and navigation. Reuse
 -- the parser's lexical bindings and loader contracts; never execute Lua.
 local function module_target(G, imp, ctx)

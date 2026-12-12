@@ -226,10 +226,11 @@ overlay never writes to the resident tables.
   Suggestions exclude call sites, unrelated private locals and source-file
   statics.
   Go to Definition requires a matching qualified name for member fallback.
-  A known Lua receiver origin also limits the lookup to that origin. Hover
-  and agent queries can still offer unconfirmed same-name members for an
-  unresolved receiver. Typed and imported receivers use their normal binding
-  rules.
+  A known Lua receiver origin also limits the lookup to that origin. A lone
+  qualified match needs binding evidence, such as a known module origin or an
+  explicit global table assignment. Multiple qualified matches can be shown for
+  selection. Hover and agent queries can still offer unconfirmed same-name
+  members for an unresolved receiver.
   If no macro declaration is visible and there is no explicit undef or uncertain
   macro state, definition lookup may suggest same-name macro definitions elsewhere
   in the project. If uncertain or exhausted macro analysis yields no macro
@@ -274,10 +275,12 @@ overlay never writes to the resident tables.
   ignore rules; LSP-only search paths do not change the shared index inventory.
   C/C++ definition navigation can also read identifier tokens in another preprocessor
   branch; this lexical fallback does not add references or execution relationships.
-- BM25 string fallback starts at a literal argument to a recognized dispatch-like
-  call and surfaces exact comparisons and other dispatch sites. Ordinary log
-  calls and string assignments do not participate. Configure a definition rule
-  for project-specific dispatch APIs that need an explicit mapping.
+- BM25 string fallback starts at a literal argument to a recognized dispatch
+  call. A fallback list needs at least two locations and must include another
+  recognized dispatch site. Exact comparisons can accompany that site, and
+  remain searchable through explicit search. Ordinary log calls and string
+  assignments do not participate. For a project-specific dispatch API, use a
+  definition rule for its literal argument.
 - Hover shows the target's signature, kind, qualified name and location.
 - Signature help, triggered by `(` and `,`, finds the innermost open call before
   the cursor (commas inside nested calls, literals and brackets do not count),
@@ -367,6 +370,38 @@ one-based position. Literal service names are supported for explicit
 This narrowing is query-time navigation only; it adds no index fields or graph
 edges. Existing `definitionRules` and `kind: "definition"` retain their original
 declaration lookup behavior.
+
+For Lua APIs that add a fixed prefix to a protocol name, set `targetPrefix` on
+a shared `target` rule:
+
+```json
+{
+  "rules": [
+    {
+      "kind": "target",
+      "language": "lua",
+      "call": "macMgr.ntfFunc",
+      "argument": 1,
+      "targetPrefix": "NTF_",
+      "qualifiers": ["macMgr"]
+    }
+  ]
+}
+```
+
+Go to Definition on `"Login"` in `macMgr:ntfFunc("Login")` selects
+`function macMgr:NTF_Login(...)`. With `targetPrefix`, the dotted API spelling
+also matches the corresponding Lua colon call. Argument numbering counts the
+explicit arguments. The prefix must be a nonempty Lua identifier fragment and
+is prepended to the final name segment for definition lookup. `qualifiers`
+filters the owning table. To jump from a sender, configure its API and the
+position of its protocol-name argument. Graph analysis uses its existing
+dispatch rules.
+
+A local table or a call resolved to its method blocks the prefixed rule for
+the shadowed API. When a parameter or an unresolved local could refer to that
+API, Go to Definition returns the distinct matching handler locations if
+there are at least two. A lone unconfirmed handler produces an empty result.
 
 For Lua navigation-only rules, `"kind": "definition"` with
 `"targetKind": "declaration"` maps the literal to a function or method

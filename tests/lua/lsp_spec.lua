@@ -3043,6 +3043,37 @@ int luaopen_example_empty(lua_State *L) { return 0; }
         end)
         os.remove(config); if not ok then error(err, 0) end
     end)
+    spec.it('navigates Lua notification names to prefixed declarations', function()
+        local config = nav_root .. '/.codeoutline.json'
+        nav_write('notification_call.lua', 'macMgr:ntfFunc("Login")\nother:ntfFunc("Login")\n')
+        nav_write('notification_handlers.lua', 'function macMgr:ntfFunc(name) return self["NTF_" .. name] end\n'
+            .. 'function macMgr:NTF_Login() end\nfunction other:NTF_Login() end\nfunction macMgr:Login() end\n')
+        local rule = { kind = 'target', language = 'lua', call = 'macMgr.ntfFunc', argument = 1,
+            targetPrefix = 'NTF_', qualifiers = { 'macMgr' } }
+        local rules = { rule }
+        write(config, xutils.json_pack({ rules = rules }))
+        service.refresh(nav_root, { cache_path = nav_root .. '/cache.idx', lister = 'walk' })
+        local ok, err = pcall(function()
+            local req = { method = 'lsp_definition', uri = nav_uri('notification_call.lua'),
+                position = { line = 0, character = 17 } }
+            local found = nav(req)
+            spec.equal(#found, 1)
+            spec.equal(found[1].uri, nav_uri('notification_handlers.lua'))
+            spec.equal(range_text('notification_handlers.lua', found[1].range), 'NTF_Login')
+            spec.equal(found[1].range.start.line, 1, 'only the configured owner matches')
+            spec.equal(#nav({ method = req.method, uri = req.uri, position = { line = 1, character = 16 } }), 0)
+
+            rule.call = 'macMgr:ntfFunc'
+            rules[2] = { kind = 'target', language = 'lua', call = rule.call, argument = 1,
+                qualifiers = { 'macMgr' } }
+            write(config, xutils.json_pack({ rules = rules }))
+            found = nav(req)
+            spec.equal(#found, 2, 'prefixed and exact-name rules can coexist')
+            spec.equal(range_text('notification_handlers.lua', found[1].range), 'NTF_Login')
+            spec.equal(range_text('notification_handlers.lua', found[2].range), 'Login')
+        end)
+        os.remove(config); if not ok then error(err, 0) end
+    end)
     spec.it('honors qualifiers on shared declaration navigation', function()
         local config = nav_root .. '/.codeoutline.json'
         nav_write('audit_qualified.lua', 'worker.post(1, "audit_qualified")\n'
@@ -4275,7 +4306,7 @@ void MacroNavUnknown(void) { MACRO_NAV(3); }
         spec.contains(draft_hover.contents.value, '---@param functionId number')
         spec.nil_value(draft_hover.contents.value:find('functionId integer', 1, true))
     end)
-    spec.it('shares Lua definition tags with hover and signature help for typed stubs', function()
+    spec.it('shows unbound Lua typed stubs in hover and signature help', function()
         local stub, caller = 'tip-stubs/native.lua', 'tip-caller/use.lua'
         assert(xutils.mkdir_p(nav_root .. '/tip-stubs'))
         assert(xutils.mkdir_p(nav_root .. '/tip-caller'))
@@ -4292,9 +4323,7 @@ void MacroNavUnknown(void) { MACRO_NAV(3); }
         end
         for line, method in ipairs({ 'start', 'current' }) do
             local targets = request('lsp_definition', line - 1, 9)
-            spec.equal(#targets, 1, method)
-            spec.equal(targets[1].uri, nav_uri(stub))
-            spec.equal(range_text(stub, targets[1].range), method)
+            spec.equal(#targets, 0, method)
             local hover = request('lsp_hover', line - 1, 9)
             spec.contains(hover.contents.value, 'Definition candidate')
             spec.contains(hover.contents.value, method == 'start' and 'Start a task.' or 'Fetch the current task.')

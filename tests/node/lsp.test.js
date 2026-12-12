@@ -180,6 +180,48 @@ test('LSP Lua target rules respect local receiver shadowing', async (t) => {
     }
 });
 
+test('LSP Lua prefixed targets return alternatives for an uncertain receiver', async (t) => {
+    const client = await start(t);
+    const lines = [
+        'function run(macMgr) macMgr:ntfFunc("Login") end',
+        'do local macMgr = get_manager(); macMgr:ntfFunc("Login") end',
+        'do local macMgr = {}; function macMgr:ntfFunc(name) return name end; macMgr:ntfFunc("Login") end',
+        'macMgr:ntfFunc("Login")',
+        'do local other = {}; function other:ntfFunc(name) return name end; local macMgr = other; macMgr:ntfFunc("Login") end',
+        'do local macMgr = require("different"); macMgr:ntfFunc("Login") end',
+        'do local api = require("macMgr"); api:ntfFunc("Login") end',
+    ];
+    const caller = join(client.project, 'notification.lua');
+    const first = join(client.project, 'first.lua');
+    const second = join(client.project, 'second.lua');
+    await writeFile(caller, lines.join('\n'));
+    for (const target of [first, second]) await writeFile(target, 'function macMgr:NTF_Login() end\n');
+    await writeFile(join(client.project, 'decoy.lua'), 'function other:NTF_Login() end\n');
+    await writeFile(join(client.project, 'different.lua'), 'return {}\n');
+    await writeFile(join(client.project, 'macMgr.lua'), 'return {}\n');
+    await writeFile(join(client.project, '.codeoutline.json'), JSON.stringify({ rules: [
+        { kind: 'target', language: 'lua', call: 'macMgr.ntfFunc', argument: 1, targetPrefix: 'NTF_', qualifiers: ['macMgr'] },
+    ] }));
+    await initialize(client, [client.project]);
+    await indexed(client);
+    const lookup = async (line) => (await client.request('textDocument/definition', {
+        textDocument: { uri: pathToFileURL(caller).href }, position: { line, character: lines[line].indexOf('Login') + 1 },
+    })).map((loc) => fileURLToPath(loc.uri));
+    assert.deepEqual(await lookup(0), [first, second]);
+    assert.deepEqual(await lookup(1), [first, second]);
+    assert.deepEqual(await lookup(2), []);
+    assert.deepEqual(await lookup(4), []);
+    assert.deepEqual(await lookup(5), []);
+    assert.deepEqual(await lookup(6), [first, second]);
+    client.notify('textDocument/didOpen', { textDocument: {
+        uri: pathToFileURL(second).href, languageId: 'lua', version: 1, text: 'function macMgr:NTF_Logout() end\n',
+    } });
+    assert.deepEqual(await lookup(0), []);
+    assert.deepEqual(await lookup(1), []);
+    assert.deepEqual(await lookup(3), [first]);
+    assert.deepEqual(await lookup(6), [first]);
+});
+
 test('LSP definition checks string candidates against source and drafts after BM25 builds', { timeout: 30000 }, async (t) => {
     const client = await start(t, { isolatedCache: true });
     const send = "publish('update_result')";
@@ -192,9 +234,13 @@ test('LSP definition checks string candidates against source and drafts after BM
     const receiverPath = join(client.project, 'receiver.lua');
     const senderUri = pathToFileURL(senderPath).href;
     const receiverUri = pathToFileURL(receiverPath).href;
-    await writeFile(senderPath, `${send}\nprint('update_result')\nsaved()\nlocal value = 'update_result'\n`);
+    const log = "log.send('update_result')";
+    await writeFile(senderPath, `${send}\nprint('update_result')\nsaved()\nlocal value = 'update_result'\n${log}\n`);
     await writeFile(receiverPath, receiver);
     await writeFile(join(client.project, 'unrelated.lua'), receiver.replace("op == 'update_result'", "op == 'result_update'"));
+    const registration = join(client.project, 'registration.lua');
+    const register = "function subscribe() xthread.register('update_result', receive) end";
+    await writeFile(registration, register);
     // Cross the parallel collection threshold on both builds.
     await Promise.all(Array.from({ length: 32 }, (_, i) =>
         writeFile(join(client.project, `extra${i}.lua`), `function extra${i}() end\n`)));
@@ -220,9 +266,10 @@ test('LSP definition checks string candidates against source and drafts after BM
     const first = branch.indexOf(event);
     const expected = (line) => ({ start: { line, character: first }, end: { line, character: first + event.length } });
     const targets = await awaitTargets();
-    assert.equal(targets.length, 1, client.logs());
+    assert.equal(targets.length, 2, client.logs());
     assert.equal(fileURLToPath(targets[0].uri), receiverPath);
     assert.deepEqual(targets[0].range, expected(3));
+    assert.equal(fileURLToPath(targets[1].uri), registration);
     const builderExits = () => client.logs().match(/BM25_BUILD\] lua_thread_on_cleanup: thread \d+ cleaned up/g)?.length ?? 0;
     assert.equal(builderExits(), 1, client.logs());
     const broken = await readFile(client.cache + '.bm25');
@@ -235,10 +282,17 @@ test('LSP definition checks string candidates against source and drafts after BM
     assert.equal(client.logs().match(/BM25_BUILD\] \[codeoutline parse\] pass completed:/g)?.length, 2, client.logs());
     assert.deepEqual(await definition(1, 9), []);
     assert.deepEqual(await definition(3, 18), []);
+    assert.deepEqual(await definition(4, log.indexOf('update_result') + 2), []);
     client.notify('textDocument/didOpen', { textDocument: {
         uri: receiverUri, languageId: 'lua', version: 1, text: `\n\n${receiver}`,
     } });
     assert.deepEqual((await lookup())[0]?.range, expected(5));
+    client.notify('textDocument/didOpen', { textDocument: {
+        uri: pathToFileURL(registration).href, languageId: 'lua', version: 1,
+        text: register.replace('update_result', 'different_event'),
+    } });
+    assert.deepEqual(await lookup(), [], 'a comparison alone cannot trigger a jump');
+    client.notify('textDocument/didClose', { textDocument: { uri: pathToFileURL(registration).href } });
     client.notify('textDocument/didChange', { textDocument: { uri: receiverUri, version: 2 },
         contentChanges: [{ text: receiver.replace('update_result', 'different_event') }] });
     assert.deepEqual(await lookup(), []);
@@ -897,6 +951,32 @@ test('LSP Lua member jumps require more than filename and import hints', { timeo
     assert.deepEqual(await definition(), []);
 });
 
+test('LSP offers qualified member alternatives without jumping to a lone weak match', async (t) => {
+    const client = await start(t);
+    const caller = join(client.project, 'caller.lua');
+    const owner = join(client.project, 'owner.lua');
+    const lines = ['local obj = make()', 'obj:uniqueStamp()', 'obj:qualifiedStamp()', 'obj:sharedStamp()'];
+    await writeFile(caller, lines.join('\n'));
+    await writeFile(owner, [
+        'function OnlyOwner:uniqueStamp() end',
+        'function obj:qualifiedStamp() end',
+        'function obj:sharedStamp() end',
+        'function obj:sharedStamp() end',
+        'function OnlyOwner:sharedStamp() end',
+    ].join('\n'));
+    await initialize(client, [client.project]);
+    await indexed(client);
+    const request = (method, line) => client.request(`textDocument/${method}`, {
+        textDocument: { uri: pathToFileURL(caller).href }, position: { line, character: 5 },
+    });
+    assert.deepEqual(await request('definition', 1), []);
+    assert.deepEqual(await request('definition', 2), []);
+    assert.match((await request('hover', 1)).contents.value, /Definition candidate/);
+    assert.match((await request('hover', 2)).contents.value, /Definition candidate/);
+    assert.deepEqual((await request('definition', 3)).map((hit) => [fileURLToPath(hit.uri), hit.range.start.line]),
+        [[owner, 2], [owner, 3]]);
+});
+
 test('LSP carries the Lua receiver prefix into BM25 before the shortlist is cut', { timeout: 30000 }, async (t) => {
     const client = await start(t, { isolatedCache: true });
     const decoys = Array.from({ length: 260 }, (_, i) => `class Decoy${i} { finish() {} }`).join('\n');
@@ -904,7 +984,7 @@ test('LSP carries the Lua receiver prefix into BM25 before the shortlist is cut'
     const directory = join(client.project, 'z', 'cache');
     await mkdir(directory, { recursive: true });
     const target = join(directory, 'automatic.lua');
-    await writeFile(target, 'function cache.finish() end\n');
+    await writeFile(target, 'function cache.finish() end\nfunction cache.finish() end\n');
     const source = 'function run() cache.finish() end';
     const origin = join(client.project, 'worker.lua');
     await writeFile(origin, source);
@@ -921,7 +1001,7 @@ test('LSP carries the Lua receiver prefix into BM25 before the shortlist is cut'
         await new Promise((resolve) => setTimeout(resolve, 30));
         hits = await lookup();
     }
-    assert.deepEqual(hits.map((hit) => fileURLToPath(hit.uri)), [target], client.logs());
+    assert.deepEqual(hits.map((hit) => fileURLToPath(hit.uri)), [target, target], client.logs());
     client.notify('textDocument/didOpen', { textDocument: {
         uri, languageId: 'lua', version: 1, text: source.replace('cache.finish', 'other.finish'),
     } });

@@ -923,19 +923,27 @@ local function shared_definition(V, doc, offset, rules)
     local record = doc:parse()
     local language = record.language
     local indirect = require('codeoutline.analysis.indirect')
-    local names, applicable, literals = {}, {}, {}
+    local names, applicable, literals, method_calls = {}, {}, {}, {}
     local function literal_position(name, argument)
         literals[name] = literals[name] or {}
         literals[name][argument] = true
     end
     for _, rule in ipairs(rules) do
+        local method_call
+        if rule.targetPrefix then
+            local name, count = rule.call:gsub('%.([%a_][%w_]*)$', ':%1')
+            if count > 0 then method_call = name end
+        end
         if rule.shared and (not rule.language or rule.language == language)
-            and indirect.candidate(record, rule.call) then
+            and (indirect.candidate(record, rule.call) or method_call and indirect.candidate(record, method_call)) then
             applicable[#applicable + 1] = rule
-            names[rule.call] = true
+            method_calls[rule] = method_call
+            for _, call in ipairs({ rule.call, method_call }) do
+                names[call] = true
+                if rule.kind == 'target' or rule.kind == 'event' then literal_position(call, rule.argument) end
+                if rule.kind == 'target' and service_argument(rule) > 0 then literal_position(call, service_argument(rule)) end
+            end
             if rule.register then names[rule.register] = true end
-            if rule.kind == 'target' or rule.kind == 'event' then literal_position(rule.call, rule.argument) end
-            if rule.kind == 'target' and service_argument(rule) > 0 then literal_position(rule.call, service_argument(rule)) end
             if rule.kind == 'event' then literal_position(rule.register, rule.keyArgument) end
         end
     end
@@ -982,7 +990,9 @@ local function shared_definition(V, doc, offset, rules)
     for _, site in ipairs(sites(doc)) do
         for _, rule in ipairs(applicable) do
             local range, arg = site.ranges[rule.argument], site.args[rule.argument]
-            if (site.call == rule.call or site.api == rule.call) and arg and range
+            local method_call = method_calls[rule]
+            if (site.call == rule.call or site.api == rule.call
+                or method_call and (site.call == method_call or site.api == method_call)) and arg and range
                 and range[1] <= offset and offset < range[2]
                 and (rule.kind == 'callback' and arg.symbol or rule.kind ~= 'callback' and arg.literal) then
                 matched[#matched + 1] = { rule = rule, site = site, arg = arg }
@@ -1000,7 +1010,13 @@ local function shared_definition(V, doc, offset, rules)
                 local site = match.site
                 local head = match.rule.kind == 'target' and site.call:match('^([%w_]+)[.:]')
                 local binding = head and bindings.local_declaration(T, head, site.callee_first)
-                if not binding or not (binding.parameter or binding.hint:match('^lua%-local:')) then
+                local prefixed = match.rule.targetPrefix ~= nil
+                local canonical = site.api and (site.api == match.rule.call or site.api == method_calls[match.rule])
+                local shadowed = prefixed and (site.local_callee or site.api and site.api ~= site.call and not canonical)
+                    or binding and (binding.hint:match('^lua%-local:') or binding.parameter and not prefixed)
+                if not shadowed then
+                    match.uncertain = prefixed and binding and (binding.parameter or binding.hint == '?')
+                        and (not site.api or site.api == site.call)
                     keep = keep + 1
                     matched[keep] = match
                 end
@@ -1009,11 +1025,18 @@ local function shared_definition(V, doc, offset, rules)
         end
     end
     local result, seen, events, event_keys = {}, {}, {}, {}
+    local has_direct_match = false
     local deadline = os.clock() + M.SCAN_SECONDS
-    local function add(loc)
+    local function add(loc, uncertain)
+        if not uncertain then has_direct_match = true end
         local key = loc.uri .. ':' .. loc.range.start.line .. ':' .. loc.range.start.character
         if not seen[key] then result[#result + 1] = loc; seen[key] = true end
         return #result >= M.MAX_RESULTS
+    end
+    local function finish(incomplete)
+        -- Editors can open a single Location immediately without asking the user.
+        if #result == 1 and not has_direct_match then return {}, incomplete end
+        return result, incomplete
     end
     local f = V.add(doc)
     local resolver
@@ -1027,15 +1050,19 @@ local function shared_definition(V, doc, offset, rules)
             local services = language == 'lua' and service_files(V, match.site, rule)
             local short = name:match('([%w_]+)$')
             if short and name:match('^[%a_][%w_%.:>%-]*$') then
+                if rule.targetPrefix then
+                    name = name:sub(1, #name - #short) .. rule.targetPrefix .. short
+                    short = rule.targetPrefix .. short
+                end
                 for _, id in ipairs(V.by_name[short]) do
                     control.check()
-                    if os.clock() > deadline then return result, true end
+                    if os.clock() > deadline then return finish(true) end
                     local node = V.nodes[id]
                     if DECLARABLE[node.kind] and V.files[V.node_file[id]].language == language
                         and (name == short or node.qualified == name)
                         and (not services or services[V.node_file[id]])
                         and qualifier_matches(rule, graph.owner(node.qualified or node.name)) then
-                        if add(location(V, id)) then return result, true end
+                        if add((location(V, id)), match.uncertain) then return finish(true) end
                     end
                 end
             end
@@ -1043,19 +1070,19 @@ local function shared_definition(V, doc, offset, rules)
             resolver = resolver or indirect.query(V, { rule }).resolve_targets
             for _, id in ipairs(resolver(f, match.site, match.arg, rule.kind == 'target')) do
                 control.check()
-                if os.clock() > deadline then return result, true end
-                if add(location(V, id)) then return result, true end
+                if os.clock() > deadline then return finish(true) end
+                if add((location(V, id))) then return finish(true) end
             end
         end
     end
-    if #events == 0 then return result, false end
+    if #events == 0 then return finish(false) end
     local files = {}
     for _, file in ipairs(V.file_order) do files[#files + 1] = file end
     for _, file in ipairs(V.new_files) do files[#files + 1] = file end
     table.sort(files, function(a, b) return V.files[a].path < V.files[b].path end)
     for _, file in ipairs(files) do
         control.check()
-        if os.clock() > deadline then return result, true end
+        if os.clock() > deadline then return finish(true) end
         local candidate = false
         if V.files[file].language == language then
             for _, match in ipairs(events) do
@@ -1071,14 +1098,14 @@ local function shared_definition(V, doc, offset, rules)
                         local arg, range = site.args[rule.keyArgument], site.ranges[rule.keyArgument]
                         if (site.call == rule.register or site.api == rule.register) and arg and range
                             and arg.literal == match.arg.literal then
-                            if add({ uri = source.uri, range = source:range(range[1], range[2]) }) then return result, true end
+                            if add({ uri = source.uri, range = source:range(range[1], range[2]) }) then return finish(true) end
                         end
                     end
                 end
             end
         end
     end
-    return result, false
+    return finish(false)
 end
 
 local function legacy_definition(V, doc, offset, rules)
@@ -1280,6 +1307,20 @@ local function definition_tags(V, f, c, candidates, rank, definition)
     return result, info.truncated
 end
 
+local function supported_member_tag(V, f, c, id)
+    if V.files[f].language ~= 'lua' or not c.recv then return false end
+    if c.receiver_origin then return true end
+    local bindings = require('codeoutline.analysis.lua.lua_bindings')
+    local _, source_tokens = M.full(V, f)
+    if not source_tokens or bindings.has_local_receiver(source_tokens, c.recv, c.first) then return false end
+    local node = V.nodes[id]
+    if graph.owner(node.qualified) ~= c.recv and bindings.member_alias(node, c.recv .. '.' .. c.name) then return true end
+    local _, hit = locate(V, id)
+    local _, tokens = M.full(V, V.node_file[id])
+    return hit and tokens and not bindings.has_local_receiver(tokens, c.recv, hit.start_byte)
+        and bindings.has_global_table_initializer(tokens, c.recv, hit.start_byte)
+end
+
 -- Best-effort idle work: share the exact caches used by navigation, rather
 -- than retaining answers that could outlive a document/configuration change.
 function handlers.lsp_warm(req)
@@ -1401,8 +1442,10 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
         local ids, truncated = definition_tags(V, f, c, nil, rank, true)
         local result = {}
         for _, id in ipairs(ids) do result[#result + 1] = (location(V, id)) end
+        local member = c and (c.kind == 'member_call' or c.kind == 'member_symbol')
+        local weak = member and (#ids ~= 1 or not supported_member_tag(V, f, c, ids[1]))
         return result, truncated or V.js_context.include_incomplete or V.js_context.workspace_incomplete
-            or V.js_context.go_incomplete or V.js_context.go_methods_incomplete or V.js_context.cpp_receivers_incomplete or V.js_context.rust_incomplete or V.js_context.receiver_incomplete, true
+            or V.js_context.go_incomplete or V.js_context.go_methods_incomplete or V.js_context.cpp_receivers_incomplete or V.js_context.rust_incomplete or V.js_context.receiver_incomplete, true, nil, weak
     end
     if c.decl and is_decl(V.nodes[targets[1]]) then
         -- From a declaration, go to its definitions.
@@ -1472,12 +1515,24 @@ local dispatch_literal_names = {
     post = true, publish = true, register = true, reply = true, replies = true,
     replys = true, request = true, rpc = true, send = true, subscribe = true,
 }
+local dispatch_literal_apis = {
+    ['xthread.post'] = true, ['xthread.register'] = true,
+    ['skynet.call'] = true, ['skynet.send'] = true,
+    ['cluster.call'] = true, ['cluster.send'] = true,
+    ['dservice.call'] = true, ['dservice.send'] = true,
+}
 local function dispatch_literal_call(name)
-    local leaf = name and name:gsub('%[%]$', ''):match('([%w_$]+)$')
-    if not leaf then return false end
+    if not name then return false end
+    local leaf, indexed = name:gsub('%[%]$', '')
+    if not leaf:match('^[%w_$]+$') then
+        return dispatch_literal_apis[(name:gsub(':', '.'))] == true
+    end
     leaf = leaf:gsub('(%l)(%u)', '%1_%2'):lower()
-    local first, last = leaf:match('^[^_]*'), leaf:match('[^_]*$')
-    return dispatch_literal_names[first] or dispatch_literal_names[last]
+    if indexed > 0 then
+        local suffix = leaf:match('[^_]*$')
+        return suffix == 'reply' or suffix == 'replies' or suffix == 'replys'
+    end
+    return dispatch_literal_names[leaf]
 end
 
 local function lexical_ids(V, hits)
@@ -1498,7 +1553,7 @@ local function lexical_ids(V, hits)
 end
 
 local function lexical_locations(V, ids, query, origin, offset, origin_call)
-    local comparisons, other, seen = {}, {}, {}
+    local comparisons, dispatches, seen = {}, {}, {}
     local literals = { [query] = true }
     local has_lua_literal = require('codeoutline.analysis.indirect').has_lua_literal
     local truncated = false
@@ -1532,7 +1587,7 @@ local function lexical_locations(V, ids, query, origin, offset, origin_call)
                             local call = not comparison and literal_call(T, i, record.language)
                             if comparison or call ~= origin_call and dispatch_literal_call(call) then
                                 offsets[first] = true
-                                local matches = comparison and comparisons or other
+                                local matches = comparison and comparisons or dispatches
                                 if #matches < 20 then
                                     matches[#matches + 1] = {uri = doc.uri, range = doc:range(first, last)}
                                 else truncated = true end
@@ -1543,11 +1598,13 @@ local function lexical_locations(V, ids, query, origin, offset, origin_call)
             end
         end
     end
-    for _, result in ipairs(other) do
+    if #dispatches == 0 then return {}, truncated end
+    if #comparisons == 20 then comparisons[20], truncated = nil, true end
+    for _, result in ipairs(dispatches) do
         if #comparisons >= 20 then truncated = true; break end
         comparisons[#comparisons + 1] = result
     end
-    return comparisons, truncated
+    return #comparisons > 1 and comparisons or {}, truncated
 end
 
 local function lexical_definition(req, V, c, f, offset, deadline, allow_tags)
@@ -1580,7 +1637,8 @@ local function lexical_definition(req, V, c, f, offset, deadline, allow_tags)
     local found, truncated = definition_tags(V, f, c, ids, nil, true)
     local locations = {}
     for _, id in ipairs(found) do locations[#locations + 1] = (location(V, id)) end
-    return locations, truncated
+    local supported = #found == 1 and supported_member_tag(V, f, c, found[1])
+    return locations, truncated, supported
 end
 
 local function rank_definition_tags(lookup, V, c, hits, deadline)
@@ -1622,7 +1680,11 @@ function handlers.lsp_definition(req)
             return rank_definition_tags(req.bm25_definition, V, c, hits, math.min(started + 800, xtimer.now_ms() + 180))
         end
     end
-    local primary, incomplete, allow_tags, skip_lexical = resolved_definition(V, doc, c, targets, f, offset, rank)
+    local primary, incomplete, allow_tags, skip_lexical, weak_members = resolved_definition(V, doc, c, targets, f, offset, rank)
+    local first_candidate
+    if weak_members and #primary == 1 then
+        first_candidate, primary = primary[1], {}
+    end
     if #primary > 0 or skip_lexical or not req.bm25_definition then return primary, incomplete end
     local deadline = math.min(started + 900, xtimer.now_ms() + 250)
     if xtimer.now_ms() >= deadline then return primary, incomplete end
@@ -1631,11 +1693,30 @@ function handlers.lsp_definition(req)
         if previous then previous() end
         if xtimer.now_ms() >= deadline then error(expired, 0) end
     end
-    local ok, result, limited = pcall(lexical_definition, req, V, c, f, offset, deadline, allow_tags)
+    local ok, result, limited, supported = pcall(lexical_definition, req, V, c, f, offset, deadline, allow_tags)
     control.callback = previous
     if not ok then
         if result == expired or tostring(result):find('source changed during query', 1, true) then return primary, incomplete end
         error(result, 0)
+    end
+    if weak_members and result then
+        if first_candidate then
+            local first = first_candidate.range.start
+            local duplicate = false
+            for _, candidate in ipairs(result) do
+                local start = candidate.range.start
+                if candidate.uri == first_candidate.uri and start.line == first.line and start.character == first.character then
+                    duplicate = true
+                    break
+                end
+            end
+            if not duplicate then
+                local limit = require('codeoutline.query.definition_candidates').MAX_RESULTS
+                if #result >= limit then result[#result], limited = nil, true end
+                table.insert(result, 1, first_candidate)
+            end
+        end
+        if #result < 2 and not supported then result = nil end
     end
     return result or primary, incomplete or not not limited
 end

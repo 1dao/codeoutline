@@ -66,7 +66,8 @@ function M.collect(r, T)
                 end
                 if call then sites[#sites + 1] = { call = call.symbol, api = api.symbol,
                     args = args, ranges = ranges, from = ref.from, line = ref.line,
-                    callee_first = ranges and T.s[first] - 1 or nil } end
+                    callee_first = ranges and T.s[first] - 1 or nil,
+                    local_callee = ranges and api.node ~= nil or nil } end
             end
         end
         ::next_ref::

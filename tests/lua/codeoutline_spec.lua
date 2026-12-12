@@ -1398,6 +1398,18 @@ function key() end
         spec.contains(output, '222\t    handlers[key]()')
         spec.equal(#info.path_breakpoints, 4)
         spec.truthy(info.path_breakpoints_truncated)
+        spec.truthy(info.query_stats.resolution.counts_limited)
+    end)
+    spec.it('reports collection limits even when registry diagnostics merge repeated calls', function()
+        local prefix = 'local function leaf() end\nlocal handlers = { go = leaf }\nfunction route(k) '
+        for _, count in ipairs({ 5, 6 }) do
+            local source = prefix .. string.rep('handlers[k]() ', 5)
+                .. (count == 6 and 'self.other[k]() ' or '') .. 'end'
+            local G, idx = project({ ['route.lua'] = source })
+            local _, info = explore.run(G, idx, 'route')
+            spec.equal(info.query_stats.resolution.counts_limited, count == 6)
+            spec.equal(info.path_breakpoints_truncated, count == 6)
+        end
     end)
     spec.it('counts direct sites and distinct neighbors across the display cap', function()
         local files = { ['target.lua'] = 'function target() end' }

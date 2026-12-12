@@ -199,10 +199,11 @@ function M.parse(path, src, language, opts)
                 r.computed_calls = calls
                 calls[owner] = calls[owner] or {}
                 local sites = calls[owner]
-                -- One extra site lets the report flag a truncated list.
                 if #sites < MAX_COMPUTED_SITES then
                     sites[#sites + 1] = { bracket = i, line = T:line(first),
                         expression = common.sig(T, first, T.m[close + 1], 160) }
+                else
+                    sites.truncated = true
                 end
             end
         elseif k == 'kw' and T:text(i) == 'local' and not parent_at(i) and T.k[i + 1] == 'id' then

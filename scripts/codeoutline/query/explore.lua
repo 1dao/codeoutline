@@ -873,19 +873,26 @@ local function run(G, idx, query, opts)
         end
         if possible[f] then return G:computed_calls(id, possible[f]) end
     end
+    local computed_limited = false
     for _, ids in ipairs({ seeds, spine }) do
         for _, id in ipairs(ids) do
-            for _, site in ipairs(computed_calls(id) or {}) do
-                if #dynamic >= reports.MAX_PATH_BREAKPOINTS then
-                    breakpoints.truncated = true
-                    break
-                end
+            local sites = computed_calls(id) or {}
+            if sites.truncated then computed_limited = true end
+            for _, site in ipairs(sites) do
                 if not site.registry then
+                    if #dynamic >= reports.MAX_PATH_BREAKPOINTS then
+                        breakpoints.truncated = true
+                        break
+                    end
                     dynamic[#dynamic + 1] = { status = 'unresolved', from = id, source = id, path = { id },
                         line = site.line, call = site.expression, reason = 'dynamic member call' }
                 end
             end
         end
+    end
+    if computed_limited then
+        G.stats.resolution.counts_limited = true
+        breakpoints.truncated = true
     end
     if #dynamic > 0 then
         for _, entry in ipairs(breakpoints.entries) do
@@ -944,7 +951,7 @@ local function run(G, idx, query, opts)
     local breakpoint_text, breakpoint_refs = reports.render_breakpoints(breakpoints, G)
     local breakpoint_budget = breakpoint_text and math.floor(evidence_budget / 2) or 0
     evidence_budget = evidence_budget - breakpoint_budget
-    local breakpoint_cut = breakpoint_text and (#breakpoint_text > breakpoint_budget or breakpoints.truncated) or false
+    local breakpoint_cut = breakpoints.truncated or (breakpoint_text and #breakpoint_text > breakpoint_budget) or false
     if breakpoint_budget >= 256 then emit_limited(breakpoint_text, breakpoint_budget, breakpoints.truncated, breakpoint_refs)
     elseif breakpoint_text then breakpoint_cut = true end
     omitted = omitted or breakpoint_cut

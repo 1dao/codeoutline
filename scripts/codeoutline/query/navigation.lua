@@ -914,7 +914,26 @@ local function service_files(V, site, rule)
     end
     for _, file in ipairs(V.file_order) do control.check(); add(file) end
     for _, file in ipairs(V.new_files) do control.check(); add(file) end
-    return result
+    return result, name
+end
+
+-- A service can register a public name unrelated to its entry file.
+-- Check only files containing a matching handler, once per rule.
+local function registers_service(V, file, name, deadline)
+    local draft = V.drafts[file]
+    if (draft and #draft.source or V.files[file].size or 0) > M.MAX_FILE_BYTES then return nil end
+    local doc = source_doc(V, file)
+    if not doc or not doc.source:find('register', 1, true) then return false end
+    local T = doc:tokens()
+    for i = 1, T.n do
+        if i % 128 == 0 then
+            control.check()
+            if os.clock() > deadline then return nil end
+        end
+        if T.k[i] == 'id' and T:text(i) == 'register' and call_name(T, i) == 'skynet.register'
+            and literal_argument(T, i, 1) == name then return true end
+    end
+    return false
 end
 
 -- Shared rules reuse graph sites and aliases. String targets navigate to project
@@ -1047,7 +1066,9 @@ local function shared_definition(V, doc, offset, rules)
             event_keys[match.arg.literal] = true
         elseif rule.kind == 'target' then
             local name = match.arg.literal
-            local services = language == 'lua' and service_files(V, match.site, rule)
+            local services, service_name
+            if language == 'lua' then services, service_name = service_files(V, match.site, rule) end
+            if services and next(services) then service_name = nil end
             local short = name:match('([%w_]+)$')
             if short and name:match('^[%a_][%w_%.:>%-]*$') then
                 if rule.targetPrefix then
@@ -1060,9 +1081,15 @@ local function shared_definition(V, doc, offset, rules)
                     local node = V.nodes[id]
                     if DECLARABLE[node.kind] and V.files[V.node_file[id]].language == language
                         and (name == short or node.qualified == name)
-                        and (not services or services[V.node_file[id]])
                         and qualifier_matches(rule, graph.owner(node.qualified or node.name)) then
-                        if add((location(V, id)), match.uncertain) then return finish(true) end
+                        local file = V.node_file[id]
+                        if service_name and services[file] == nil then
+                            services[file] = registers_service(V, file, service_name, deadline)
+                            if services[file] == nil then return finish(true) end
+                        end
+                        if (not services or services[file]) and add((location(V, id)), match.uncertain) then
+                            return finish(true)
+                        end
                     end
                 end
             end
@@ -1724,10 +1751,25 @@ local function argument_prefix(T, token, language)
     end
 end
 
+local function literal_candidate(V, id, query)
+    if V.nodes[id].name:sub(-#query - 1) == '_' .. query then return true end
+    local file = V.node_file[id]
+    local draft = V.drafts[file]
+    if (draft and #draft.source or V.files[file].size or 0) > M.MAX_FILE_BYTES then return false end
+    local doc, node = locate(V, id)
+    if not node or not node.start_byte or not node.end_byte then return false end
+    local T = doc:tokens()
+    for i = token_after(T, node.start_byte), token_after(T, node.end_byte) - 1 do
+        if i % 128 == 0 then control.check() end
+        if lexical_literal(T, i, V.files[file].language) == query then return true end
+    end
+    return false
+end
+
 local function lexical_definition(req, V, c, f, offset, deadline)
     local query = c and c.name
     local prefix = c and c.recv
-    local origin_call
+    local origin_call, literal
     if not query or not prefix then
         local _, T = M.full(V, f)
         if T then
@@ -1736,7 +1778,9 @@ local function lexical_definition(req, V, c, f, offset, deadline)
                 local language = V.files[f].language
                 if not query then
                     query = lexical_literal(T, token, language)
-                    if query then origin_call = literal_call(T, token, language)
+                    if query then
+                        literal = true
+                        origin_call = literal_call(T, token, language)
                     elseif T.k[token] == 'id' then query = T:text(token) end
                 end
                 prefix = prefix or argument_prefix(T, token, language)
@@ -1783,7 +1827,13 @@ local function lexical_definition(req, V, c, f, offset, deadline)
         if #literals > 0 then return literals, limited end
         truncated = limited
     end
-    for _, id in ipairs(others) do locations[#locations + 1] = (location(V, id)) end
+    for _, id in ipairs(others) do
+        -- Keep prefixed handlers and callers containing the exact command,
+        -- but never promote a partial BM25 term to a string destination.
+        if not literal or literal_candidate(V, id, query) then
+            locations[#locations + 1] = (location(V, id))
+        end
+    end
     return locations, truncated
 end
 

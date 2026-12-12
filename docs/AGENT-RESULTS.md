@@ -41,10 +41,11 @@ Nonzero unresolved/ambiguous counts produce `unresolved_calls`/`ambiguous_calls`
 coverage reasons; the count cap produces `resolution_count_limit`.
 
 Reasons are sorted codes. They distinguish output/selection limits
-(`output_truncated`, `seed_selection_limited`, `seed_candidate_limit`), traversal
-limits (`path_search_limit`, `depth_limit`, `node_limit`, `time_limit`), omitted
-explanations (`evidence_omitted`, `definition_candidates_omitted`,
-`path_breakpoints_omitted`), unresolved files/types, and shared-event analysis.
+(`output_truncated`, `seed_selection_limited`, `seed_candidate_limit`,
+`symbol_set_limited`), traversal limits (`path_search_limit`, `depth_limit`,
+`node_limit`, `time_limit`), omitted explanations (`evidence_omitted`,
+`definition_candidates_omitted`, `path_breakpoints_omitted`), unresolved
+files/types, and shared-event analysis.
 Graph limits identify `graph_expansion_limit`, `candidate_scan_limit`,
 `tied_candidate_limit` and `include_closure_limit`. Other incomplete analysis
 identifies the responsible stage, such as `cpp_macro_analysis_incomplete`,
@@ -74,15 +75,28 @@ slots are reclaimed, retaining the 64-job bound. Running jobs remain serialized
 and keep their execution deadline; this does not preempt an active query or make
 cold indexing finish within one second. Clients should back off on `busy`.
 
+Explore opens with a file/symbol set: the files this query found, and under
+each file its symbols with declaration lines and the reason each is listed
+(starting symbol, on a call or relationship path, caller/callee or other labeled
+neighbor, unconfirmed candidate, other query match). A `Limits:` line names the
+caps that bound the set, and a set cut by the output budget states how many of
+how many symbols are listed; a set that does not fit is reported as omitted
+rather than silently dropped. The set reuses results the query already has, so
+it requires no additional graph expansion. Visible locations participate in
+source snapshot validation. Named files use the existing top-level outlines
+for their declarations. The overview uses at most 20% of the output budget
+up to 3072 bytes and reports omitted files and symbols. `symbol_set_limited` marks any
+of these limits; rows dropped from the set alone do not set `output_truncated`.
+
 Explore labels non-call hops in relationship paths and neighbor lists. `[ref]`
 means retaining or passing a function value; it does not prove execution.
 `[possible implementation]`, `[possible event]` and configured callback/event
 hops describe static possibilities. Direct calls keep the ordinary `->` form.
 The underlying dependency edges remain available to callers/impact analysis.
 
-Explore checks source snapshots for rendered source, locations, evidence and
-pointers. It caps the extra-match pointer window at 15 instead of reading every
-same-name match. Source needed to resolve relationships or construct a candidate
+Explore checks source snapshots for rendered source, locations, evidence,
+pointers and the file headers of the file/symbol set. It caps the extra-match
+pointer window at 15 instead of reading every same-name match. Source needed to resolve relationships or construct a candidate
 snippet may also be read. An encoding repair aborts rendering and restarts with
 fresh IDs before publishing text. This bounds unnecessary validation work; it
 does not introduce a universal end-to-end deadline or change worker scheduling.

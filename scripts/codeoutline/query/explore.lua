@@ -5,7 +5,9 @@
 --   local text, info = explore.run(G, idx, 'xtimer_poll xtimer_add', { budget = 16000 })
 --
 -- Output layout (the budget is spent top-down):
---   1. summary line + the call paths found between the named symbols
+--   1. summary line, the file/symbol set (every symbol this query found,
+--      grouped by file with declaration lines and the reason it is here, plus
+--      the limits that bound it), then the call paths between the named symbols
 --   2. source of the named symbols, then of the symbols on those paths,
 --      grouped by file, as `line<TAB>code` like the Read tool
 --   3. callers / callees of the named symbols (locations only)
@@ -45,6 +47,8 @@ M.CUT_HEAD, M.CUT_TAIL = 80, 15
 M.LIST_CAP = 10
 M.CONTEXT_SEED_LINES = 25     -- seeds shorter than this bring their same-file callees
 M.CONTEXT_PER_SEED = 3
+M.SET_MAX_BYTES = 3072        -- the file/symbol set never takes more than this or budget/5
+M.SET_OTHER_CAP = 15          -- extra query matches listed, same window as the pointers
 
 local KIND_WEIGHT = {
     ['function'] = 10, method = 10, constructor = 8, class = 9, interface = 9, record = 9,
@@ -462,6 +466,201 @@ local function bm25_seeds(G, idx, filters, lookup, match)
     return ranked, {state = state, matches = #ranked, match = match}
 end
 
+-- Direct neighbors of one seed, capped exactly like the rendered list. Entries
+-- keep ids and relationship labels so the neighbor section and the file/symbol set
+-- are built from one scan.
+local function seed_neighbors(G, id)
+    local callers, callees, incoming, outgoing, capped = {}, {}, {}, {}, false
+    local seen_in, seen_out = {}, {}
+    local caller_files, callee_files, incoming_special, outgoing_special = {}, {}, false, false
+    local inn, out = G.inn[id] or {}, G.out[id] or {}
+    for i = 1, #inn, graph.EDGE do
+        local src = inn[i]
+        local tag, key = edge_label(inn[i + 2]), src .. ':' .. inn[i + 2]
+        if not seen_in[key] and #callers < M.LIST_CAP then
+            seen_in[key] = true; caller_files[#caller_files + 1] = G.node_file[src]
+            incoming_special = incoming_special or tag ~= nil
+            callers[#callers + 1] = string.format('%s (%s:%d)', G.nodes[src].name, G.files[G.node_file[src]].path, inn[i + 1])
+                .. (tag and (' [' .. tag .. ']') or '')
+            incoming[#incoming + 1] = { id = src, tag = tag }
+        elseif not seen_in[key] then capped = true
+        end
+    end
+    for i = 1, #out, graph.EDGE do
+        local dst = out[i]
+        local tag, key = edge_label(out[i + 2]), dst .. ':' .. out[i + 2]
+        if not seen_out[key] and #callees < M.LIST_CAP then
+            seen_out[key] = true; callee_files[#callee_files + 1] = G.node_file[dst]
+            outgoing_special = outgoing_special or tag ~= nil
+            callees[#callees + 1] = G.nodes[dst].name .. ' (' .. graph.where(G, dst) .. ')'
+                .. (tag and (' [' .. tag .. ']') or '')
+            outgoing[#outgoing + 1] = { id = dst, tag = tag }
+        elseif not seen_out[key] then capped = true
+        end
+    end
+    return { callers = callers, callees = callees, caller_files = caller_files, callee_files = callee_files,
+        incoming_special = incoming_special, outgoing_special = outgoing_special, capped = capped,
+        sites = math.floor(#inn / graph.EDGE), incoming = incoming, outgoing = outgoing }
+end
+
+-- The file/symbol set: everything this query already found, grouped by file,
+-- with declaration lines and the reason each symbol is here. Source blocks are
+-- cut by the byte budget; this list survives so the next query can be aimed.
+-- Reuses the query's own results only; it never expands the graph or reads
+-- source. Rows share the byte budget one at a time, so a large first file
+-- cannot hide the others.
+local function file_symbol_set(G, found, budget)
+    local entries, groups, order, total = {}, {}, {}, 0
+    local function group(f)
+        local g = groups[f]
+        if not g then
+            g = { ids = {},
+                header = text.valid(G.files[f].path) .. (found.named[f] and ' - named file (top-level outline)' or '') }
+            groups[f] = g; order[#order + 1] = f
+        end
+        return g
+    end
+    local function note(id, reason)
+        local entry = entries[id]
+        if not entry then
+            entry = { reasons = {} }; entries[id] = entry; total = total + 1
+            local ids = group(G.node_file[id]).ids
+            ids[#ids + 1] = id
+        end
+        for _, known in ipairs(entry.reasons) do if known == reason then return end end
+        if #entry.reasons < 3 then entry.reasons[#entry.reasons + 1] = reason end
+    end
+    local function qualified(id) return G.nodes[id].qualified end
+
+    for _, id in ipairs(found.seeds) do note(id, 'starting symbol') end
+    for _, path in ipairs(found.paths) do
+        local ids = path.ids
+        local reason = (path.special and 'on a relationship path' or 'on a call path')
+            .. ' from ' .. G.nodes[ids[1]].name .. ' to ' .. G.nodes[ids[#ids]].name
+        for n = 1, #ids do
+            if not found.is_seed[ids[n]] then note(ids[n], reason) end
+        end
+    end
+    for _, id in ipairs(found.seeds) do
+        local n = found.neighbors[id]
+        -- Seed-to-seed relations are already stated by the path section.
+        for _, edge in ipairs(n.incoming) do
+            if not found.is_seed[edge.id] then
+                note(edge.id, edge.tag and ('incoming [' .. edge.tag .. '] of ' .. qualified(id)) or ('caller of ' .. qualified(id)))
+            end
+        end
+        for _, edge in ipairs(n.outgoing) do
+            if not found.is_seed[edge.id] then
+                note(edge.id, edge.tag and ('outgoing [' .. edge.tag .. '] of ' .. qualified(id)) or ('callee of ' .. qualified(id)))
+            end
+        end
+    end
+    for _, hop in ipairs(found.context) do
+        -- Same-file callees are already named by the neighbor scan; keep the
+        -- context reason only for one that the capped neighbor list missed.
+        if not entries[hop.dst] then
+            local role = hop.tag and ('outgoing [' .. hop.tag .. '] of ') or 'same-file callee of '
+            note(hop.dst, role .. qualified(hop.seed))
+        end
+    end
+    for _, entry in ipairs(found.breakpoints) do
+        if entry.status == 'unresolved' then
+            local site = string.format('%s:%d', G.files[G.node_file[entry.source]].path, entry.line or 0)
+            for _, id in ipairs(entry.path) do
+                if not entries[id] then note(id, 'on a path that stops at an unresolved call at ' .. site) end
+            end
+        end
+    end
+    for _, candidate_group in ipairs(found.candidates) do
+        local reason = string.format('unconfirmed candidate for %s (unresolved at %s:%d)',
+            candidate_group.call, candidate_group.path, candidate_group.line)
+        for _, candidate in ipairs(candidate_group.candidates) do note(candidate.id, reason) end
+    end
+    local limits, others, others_extra = {}, 0, 0
+    for i, c in ipairs(found.ranked) do
+        if i % 128 == 0 then control.check() end
+        if not found.is_seed[c.id] and not entries[c.id] then
+            if others < M.SET_OTHER_CAP then
+                others = others + 1
+                note(c.id, 'other query match (not a starting symbol)')
+            else others_extra = others_extra + 1 end
+        end
+    end
+    if others_extra > 0 then
+        limits[#limits + 1] = string.format('other query matches capped at %d (%d more)', M.SET_OTHER_CAP, others_extra)
+    end
+    for _, limit in ipairs(found.limits) do limits[#limits + 1] = limit end
+    for _, f in ipairs(found.named_files) do group(f) end
+
+    local header = '\n## Files and symbols (declaration line, symbol, why each is here)'
+    local limit_line = #limits > 0 and ('Limits: ' .. table.concat(limits, '; ') .. '.') or ''
+    -- Reserve both omission counts before allocating any file headers.
+    local reserve = string.format('Limits: %d of %d files listed; %d of %d symbols listed.',
+        #order, #order, total, total)
+    local allowance = budget - #header - #limit_line - #reserve - 2
+    local rendered, listed = {}, 0
+    for _, f in ipairs(order) do rendered[f] = {} end
+    local function include_named_files()
+        for _, f in ipairs(found.named_files) do
+            local g = groups[f]
+            if not g.included and #g.header + 1 <= allowance then
+                allowance = allowance - #g.header - 1
+                g.included = true
+            end
+        end
+    end
+    -- Select in discovery order so earlier declarations cannot displace seeds.
+    local progress, seeds_only = true, true
+    while progress or seeds_only do
+        if not progress then
+            include_named_files()
+            seeds_only = false
+        end
+        progress = false
+        for _, f in ipairs(order) do
+            local g, rows = groups[f], rendered[f]
+            local id = g.ids[g.next or 1]
+            if id and (not seeds_only or found.is_seed[id]) then
+                control.check()
+                g.next = (g.next or 1) + 1
+                progress = true
+                local node = G.nodes[id]
+                local row = text.valid(string.format('  %d %s %s - %s', node.line, node.kind, node.qualified,
+                    table.concat(entries[id].reasons, '; ')))
+                local cost = #row + 1 + (g.included and 0 or #g.header + 1)
+                if cost <= allowance then
+                    allowance = allowance - cost
+                    g.included = true
+                    rows[#rows + 1] = { id = id, text = row }
+                    listed = listed + 1
+                end
+            end
+        end
+    end
+    local lines, refs, size = { header }, {}, #header + 1
+    for _, f in ipairs(order) do
+        local g, rows = groups[f], rendered[f]
+        if g.included then
+            refs[#refs + 1] = { at = size, files = { f } }
+            lines[#lines + 1] = g.header; size = size + #g.header + 1
+            table.sort(rows, function(a, b)
+                local left, right = G.nodes[a.id].line, G.nodes[b.id].line
+                if left ~= right then return left < right end
+                return graph.before(G, a.id, b.id)
+            end)
+            for _, row in ipairs(rows) do
+                lines[#lines + 1] = row.text
+                size = size + #row.text + 1
+            end
+        end
+    end
+    if #refs < #order then limits[#limits + 1] = string.format('%d of %d files listed', #refs, #order) end
+    if listed < total then limits[#limits + 1] = string.format('%d of %d symbols listed', listed, total) end
+    if #limits > 0 then lines[#lines + 1] = 'Limits: ' .. table.concat(limits, '; ') .. '.' end
+    return { lines = lines, refs = refs, listed = listed, total = total, limits = limits, files = #order,
+        limited = #refs < #order or listed < total or others_extra > 0 }
+end
+
 local function run(G, idx, query, opts)
     control.check()
     opts = opts or {}
@@ -504,6 +703,7 @@ local function run(G, idx, query, opts)
 
     -- Spine: nodes on call paths between seeds.
     local flows, spine, on_spine, flow_edges, flow_files, non_call_paths = {}, {}, {}, {}, {}, false
+    local paths = {}
     local reports = require('codeoutline.query.query_report')
     local searches, missed, connected = {}, {}, {}
     local path_limited = false
@@ -515,12 +715,13 @@ local function run(G, idx, query, opts)
                 if p then
                     connected[a] = connected[a] or {}
                     connected[a][b] = true
-                    local names, files = {}, {}
+                    local names, files, special = {}, {}, false
                     for n, id in ipairs(p) do
                         if n > 1 then
                             local kind = edge_label(hops[n - 1].kind)
                             names[#names + 1] = kind and (' -[' .. kind .. ']-> ') or ' -> '
                             non_call_paths = non_call_paths or kind ~= nil
+                            special = special or kind ~= nil
                         end
                         names[#names + 1] = G.nodes[id].name; files[#files + 1] = G.node_file[id]
                         if not is_seed[id] and not on_spine[id] then
@@ -530,6 +731,7 @@ local function run(G, idx, query, opts)
                     end
                     flows[#flows + 1] = table.concat(names)
                     flow_edges[#flows], flow_files[#flows] = hops, files
+                    paths[#paths + 1] = { ids = p, special = special }
                 else
                     if not missed[a] then
                         missed[a] = { root = a, targets = {}, limited = limited, incomplete = expansion_limited,
@@ -578,6 +780,9 @@ local function run(G, idx, query, opts)
         #seeds, nf, #spine, non_call_paths and 'relationship paths' or 'call paths', non_call_paths and 'related functions' or 'their callees'))
     if bm25 then emit('No symbols matched the original lookup. BM25 fallback matched functions by keywords.') end
     if #named_files > 0 then emit(string.format('Explicitly named files: %d (top-level outlines).', #named_files)) end
+    -- The file/symbol set is assembled once every query result exists and then
+    -- inserted here, ahead of the paths.
+    local set_slot = #parts + 1
     if #flows > 0 then
         emit(non_call_paths and '\n## Relationship paths' or '\n## Call paths')
         if non_call_paths then emit('ref retains a function value; implementation, event and callback hops are static possibilities, not proof of execution.') end
@@ -593,6 +798,7 @@ local function run(G, idx, query, opts)
     -- of short seeds ride along (budget permitting) so no follow-up is needed.
     local in_order = {}
     for _, item in ipairs(order) do in_order[item.id] = true end
+    local context = {}
     for _, id in ipairs(seeds) do
         local node = G.nodes[id]
         if node.end_line - node.line < M.CONTEXT_SEED_LINES then
@@ -605,6 +811,7 @@ local function run(G, idx, query, opts)
                 if not in_order[dst] and G.node_file[dst] == G.node_file[id] and (k == 'function' or k == 'method') then
                     in_order[dst] = true
                     order[#order + 1] = { id = dst, full = M.SPINE_FULL_LINES }
+                    context[#context + 1] = { dst = dst, seed = id, tag = edge_label(out[i + 2]) }
                     added = added + 1
                 end
             end
@@ -633,6 +840,44 @@ local function run(G, idx, query, opts)
     local breakpoints = reports.path_breakpoints(G.report, G, searches, connected)
     local candidates = G:definition_candidates()
     G.stats.definition_candidates = candidates.stats
+
+    -- One scan per seed feeds both the neighbor section and the file/symbol set.
+    local neighbors, neighbor_capped, named = {}, false, {}
+    for _, id in ipairs(seeds) do
+        neighbors[id] = seed_neighbors(G, id)
+        neighbor_capped = neighbor_capped or neighbors[id].capped
+    end
+    for _, f in ipairs(named_files) do named[f] = true end
+
+    -- The file/symbol set: which files and symbols this query found, why each
+    -- is here, and which limits bound the set. It takes a bounded share of the
+    -- budget before source blocks, and never reads or expands anything itself.
+    local set_limits, set_capped = {}, false
+    local function cap(note)
+        set_limits[#set_limits + 1] = note; set_capped = true
+    end
+    if filters.seed_limit_reached then cap('seed candidates stopped at 512') end
+    if seed_selection_limited then cap('starting symbols capped at 8 and 3 per name') end
+    if path_limited then cap('path search stopped at its depth/frontier limit') end
+    if neighbor_capped then cap('callers/callees capped at 10 per starting symbol') end
+    if candidates.truncated then cap('unconfirmed candidates limited') end
+    -- Not a cap: incomplete analysis can hide symbols the set cannot name.
+    if G.incomplete then set_limits[#set_limits + 1] = 'some relationships are incomplete' end
+    local set = file_symbol_set(G, { seeds = seeds, is_seed = is_seed, paths = paths, context = context,
+        neighbors = neighbors, breakpoints = breakpoints.entries, candidates = candidates.entries,
+        ranked = ranked, named_files = named_files, named = named, limits = set_limits },
+        math.min(M.SET_MAX_BYTES, math.floor(budget / 5)))
+    local set_note
+    if #set.refs > 0 then
+        local block = table.concat(set.lines, '\n')
+        table.insert(parts, set_slot, block); table.insert(dependencies, set_slot, set.refs)
+        used = used + #block + 1
+        if set.listed < set.total then
+            set_note = string.format('File/symbol set limited by the output budget: %d of %d listed.', set.listed, set.total)
+        end
+    else
+        set_note = 'File/symbol set omitted by the output budget; raise the budget to list it.'
+    end
 
     -- Build output as a transaction. Check rendered locations before returning;
     -- an encoding repair aborts immediately and retries with fresh node IDs.
@@ -753,40 +998,15 @@ local function run(G, idx, query, opts)
     -- Section 3: neighbors of the named symbols.
     local rel = {}
     for _, id in ipairs(seeds) do
-        local callers, callees = {}, {}
-        local seen_in, seen_out = {}, {}
-        local caller_files, callee_files, incoming_special, outgoing_special = {}, {}, false, false
-        local inn, out = G.inn[id] or {}, G.out[id] or {}
-        for i = 1, #inn, graph.EDGE do
-            local src = inn[i]
-            local tag, key = edge_label(inn[i + 2]), src .. ':' .. inn[i + 2]
-            if not seen_in[key] and #callers < M.LIST_CAP then
-                seen_in[key] = true; caller_files[#caller_files + 1] = G.node_file[src]
-                incoming_special = incoming_special or tag ~= nil
-                callers[#callers + 1] = string.format('%s (%s:%d)', G.nodes[src].name, G.files[G.node_file[src]].path, inn[i + 1])
-                    .. (tag and (' [' .. tag .. ']') or '')
-            elseif not seen_in[key] then omitted = true
-            end
-        end
-        for i = 1, #out, graph.EDGE do
-            local dst = out[i]
-            local tag, key = edge_label(out[i + 2]), dst .. ':' .. out[i + 2]
-            if not seen_out[key] and #callees < M.LIST_CAP then
-                seen_out[key] = true; callee_files[#callee_files + 1] = G.node_file[dst]
-                outgoing_special = outgoing_special or tag ~= nil
-                callees[#callees + 1] = G.nodes[dst].name .. ' (' .. graph.where(G, dst) .. ')'
-                    .. (tag and (' [' .. tag .. ']') or '')
-            elseif not seen_out[key] then omitted = true
-            end
-        end
-        if #callers > 0 or #callees > 0 then
-            local nsites = math.floor(#inn / graph.EDGE)
+        local n = neighbors[id]
+        omitted = omitted or n.capped
+        if #n.callers > 0 or #n.callees > 0 then
             rel[#rel + 1] = { line = G.nodes[id].qualified .. ':', files = { G.node_file[id] } }
-            rel[#rel + 1] = { line = string.format('  %s%s: %s', incoming_special and 'incoming relationships' or 'called by',
-                nsites > #callers and string.format(incoming_special and ' (%d sites)' or ' (%d call sites)', nsites) or '',
-                #callers > 0 and table.concat(callers, ', ') or '-'), files = caller_files }
-            rel[#rel + 1] = { line = '  ' .. (outgoing_special and 'outgoing relationships' or 'calls') .. ': '
-                .. (#callees > 0 and table.concat(callees, ', ') or '-'), files = callee_files }
+            rel[#rel + 1] = { line = string.format('  %s%s: %s', n.incoming_special and 'incoming relationships' or 'called by',
+                n.sites > #n.callers and string.format(n.incoming_special and ' (%d sites)' or ' (%d call sites)', n.sites) or '',
+                #n.callers > 0 and table.concat(n.callers, ', ') or '-'), files = n.caller_files }
+            rel[#rel + 1] = { line = '  ' .. (n.outgoing_special and 'outgoing relationships' or 'calls') .. ': '
+                .. (#n.callees > 0 and table.concat(n.callees, ', ') or '-'), files = n.callee_files }
         end
     end
     if #rel > 0 then
@@ -826,6 +1046,7 @@ local function run(G, idx, query, opts)
     if filters.seed_limit_reached then prepend('Seed selection stopped after 512 matching candidates; narrow the query filters.') end
     if seed_selection_limited then prepend('Starting-symbol selection limited to eight symbols and three definitions per name; refine name/path filters for other matches.') end
     if candidate_cut then prepend('Unconfirmed definition candidates were limited or omitted; they are not call edges.') end
+    if set_note then prepend(set_note) end
     local result, truncated, kept = text.limit(table.concat(parts, '\n'), budget, omitted or #pointers > 0)
     -- Validate locations retained by section budgets and the final byte cut.
     -- Encoding repair aborts this transaction before any text is returned.
@@ -847,7 +1068,10 @@ local function run(G, idx, query, opts)
         evidence = G.report.entries, evidence_truncated = evidence_cut or G.report.truncated,
         unresolved_candidates = candidates.entries, unresolved_candidates_truncated = candidate_cut or false,
         path_search_limited = path_limited, evidence_scope = G.report.scope,
-        path_breakpoints = breakpoints.entries, path_breakpoints_truncated = breakpoint_cut, bm25 = bm25 }
+        path_breakpoints = breakpoints.entries, path_breakpoints_truncated = breakpoint_cut, bm25 = bm25,
+        symbol_set = { files = set.files, listed_files = #set.refs, symbols = set.total, listed = set.listed,
+            limits = set.limits, omitted = #set.refs == 0 },
+        symbol_set_limited = set.limited or set_capped }
 end
 
 function M.run(...)

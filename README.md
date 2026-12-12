@@ -5,7 +5,8 @@ English | [简体中文](README.zh-CN.md)
 CodeOutline is a code exploration tool and LSP server, powered by Lua.
 
 - **Code exploration (`code_explore`) for coding agents:** the MCP tool
-  `codeoutline_explore` returns symbols, line-numbered source, call paths and
+  `codeoutline_explore` returns the file/symbol set it found (declaration lines
+  and why each is relevant), then line-numbered source, call paths and
   callers/callees. Use `codeoutline explore` for the same exploration from a terminal.
 - **LSP server for editors:** `codeoutline lsp --stdio` provides symbols,
   definitions, references, hover, call hierarchy, completion and signature help.
@@ -194,7 +195,7 @@ Seven tools are provided:
 
 | Tool | Purpose |
 | --- | --- |
-| `codeoutline_explore` | Query source, call paths, and callers/callees by symbol or file name (`query`; optional `projectPath`, `budget`) |
+| `codeoutline_explore` | Query the file/symbol set, source, call paths, and callers/callees by symbol or file name (`query`; optional `projectPath`, `budget`) |
 | `codeoutline_callers` | [Find recursive callers and affected files](docs/CALLERS.md) for an exact symbol/qualified name (`query`; optional `projectPath`, `depth` default 3, `max_nodes` default 200, `budget`) |
 | `codeoutline_affected` | [Analyze changed files](docs/AFFECTED.md) with shared reverse traversal, shortest paths and test candidates (`files`; optional `projectPath`, `depth`, `max_nodes`, `budget`) |
 | `codeoutline_type_hierarchy` | [Find declared ancestors and descendants](docs/TYPE-HIERARCHY.md) of a C#/Java/Kotlin/TS/C++ type (`query`; optional `projectPath`, `direction`, `depth` default 8, `max_nodes` default 200, `budget`) |

@@ -4,7 +4,7 @@
 
 CodeOutline 是由 Lua 实现的代码探索工具（code_explore）和 LSP Server。
 
-- **面向编程智能体的代码探索**：通过 MCP 工具 `codeoutline_explore` 查询符号、带行号的源码、调用路径和上下游关系；终端中可使用 `codeoutline explore` 完成同类查询。
+- **面向编程智能体的代码探索**：通过 MCP 工具 `codeoutline_explore` 查询本次命中的文件与符号集合（声明行号与关联原因）、带行号的源码、调用路径和上下游关系；终端中可使用 `codeoutline explore` 完成同类查询。
 - **面向编辑器的 LSP Server**：通过 `codeoutline lsp --stdio` 提供符号、定义跳转、引用、悬停、调用层级、补全和签名提示；安装内置的 VS Code、Cursor 或 Zed 客户端即可在编辑器中使用。
 
 面向编程智能体的轻量代码索引与查询服务：按符号查询带行号的源码、调用路径和上下游关系，自动增量刷新并缓存到磁盘。编辑器通过 LSP 使用同一套索引，获得符号、定义跳转、引用、调用层级和补全。MCP 协议（含 stdio 与 Streamable HTTP 传输）和语言服务器均由 Lua 实现，运行不依赖 Node；npm 包中的 Node 只负责找到对应平台的程序并启动。
@@ -164,7 +164,7 @@ Windows 上 Claude Code 无法直接启动 `codeoutline.cmd`，请改用 `-- cmd
 
 | 工具 | 用途 |
 | --- | --- |
-| `codeoutline_explore` | 按符号或文件名查询源码、调用路径与上下游（参数 `query`，可选 `projectPath`、`budget`） |
+| `codeoutline_explore` | 按符号或文件名查询文件与符号集合、源码、调用路径与上下游（参数 `query`，可选 `projectPath`、`budget`） |
 | `codeoutline_callers` | [递归查询潜在调用者与涉及文件](docs/CALLERS.md)（参数 `query`，可选 `projectPath`、`depth` 默认 3、`max_nodes` 默认 200、`budget`） |
 | `codeoutline_type_hierarchy` | [查询类型的祖先与派生/实现类型](docs/TYPE-HIERARCHY.md)，覆盖 C#、Java、Kotlin、TS、C++（参数 `query`，可选 `projectPath`、`direction`、`depth` 默认 8、`max_nodes` 默认 200、`budget`） |
 | `codeoutline_status` | 刷新并报告索引、缓存、扫描器与解析统计 |

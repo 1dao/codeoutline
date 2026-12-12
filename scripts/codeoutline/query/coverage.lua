@@ -27,6 +27,7 @@ function M.summarize(info)
         candidate_limit_reached = 'candidate_limit', cycle_detected = 'inheritance_cycle',
         evidence_truncated = 'evidence_omitted', unresolved_candidates_truncated = 'definition_candidates_omitted',
         path_breakpoints_truncated = 'path_breakpoints_omitted', on_demand_truncated = 'on_demand_limit',
+        symbol_set_limited = 'symbol_set_limited',
     }
     for flag, reason in pairs(flags) do if info[flag] then add(reason) end end
     if info.unresolved_files and #info.unresolved_files > 0 then add('unresolved_files') end

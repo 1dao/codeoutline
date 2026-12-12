@@ -1353,6 +1353,92 @@ spec.describe('agent exploration contract', function()
         return graph.build({ files = records }), { root = tmp_root,
             query_source = function(_, path) return assert(files[path]), false end }
     end
+    spec.it('lists the file and symbol set with reasons before paths and source', function()
+        local G, idx = project({
+            ['app.lua'] = 'local function helper() end\nfunction start() helper() end\n',
+            ['main.lua'] = 'function main() start() end\n',
+            ['other.lua'] = 'function unused() end\n',
+        })
+        local output, info = explore.run(G, idx, 'start main')
+        spec.contains(output, '## Files and symbols')
+        spec.contains(output, 'app.lua\n  1 function helper - callee of start\n  2 function start - starting symbol\n'
+            .. 'main.lua\n  1 function main - starting symbol')
+        spec.nil_value(output:find('other.lua', 1, true))
+        spec.truthy(output:find('## Files and symbols', 1, true) < output:find('## Call paths', 1, true))
+        spec.truthy(output:find('## Files and symbols', 1, true) < output:find('## app.lua', 1, true))
+        spec.equal(info.symbol_set.files, 2); spec.equal(info.symbol_set.symbols, 3); spec.equal(info.symbol_set.listed, 3)
+        spec.equal(info.symbol_set.omitted, false); spec.equal(info.symbol_set_limited, false)
+        spec.nil_value(table.concat(coverage.summarize(info).reasons, ','):find('symbol_set_limited', 1, true))
+    end)
+    spec.it('labels retained function values instead of calling them callees', function()
+        local G, idx = project({ ['refs.ts'] = 'export function handle() {}\n'
+            .. 'export function register() { saveCallback(handle); }\nexport function invoke() { handle(); }\n' })
+        local output = explore.run(G, idx, 'register')
+        spec.contains(output, 'refs.ts\n  1 function handle - outgoing [ref] of register\n'
+            .. '  2 function register - starting symbol')
+        output = explore.run(G, idx, 'handle')
+        spec.contains(output, '  2 function register - incoming [ref] of handle\n  3 function invoke - caller of handle')
+    end)
+    spec.it('preserves reference labels beyond the direct neighbor cap', function()
+        local names, declarations = {}, {}
+        for i = 1, explore.LIST_CAP do
+            names[i] = 'external' .. i
+            declarations[i] = 'export function ' .. names[i] .. '() {}'
+        end
+        local G, idx = project({
+            ['external.ts'] = table.concat(declarations, '\n'),
+            ['refs.ts'] = "import { " .. table.concat(names, ', ') .. " } from './external';\n"
+                .. 'function handle() {}\nexport function register() { '
+                .. table.concat(names, '(); ') .. '(); saveCallback(handle); }\n',
+        })
+        local output = explore.run(G, idx, 'register')
+        spec.contains(output, 'callers/callees capped')
+        spec.contains(output, 'handle - outgoing [ref] of register')
+    end)
+    spec.it('names the limits that bound the file and symbol set', function()
+        local files = {}
+        for i = 1, 40 do files[string.format('candidate%02d.lua', i)] = 'function SharedName() end\n' end
+        local G, idx = project(files)
+        local output, info = explore.run(G, idx, 'SharedName')
+        spec.contains(output, 'Limits: other query matches capped at 15 (22 more); starting symbols capped at 8 and 3 per name.')
+        spec.equal(info.symbol_set.symbols, 18); spec.equal(info.symbol_set.listed, 18)
+        spec.equal(info.symbol_set_limited, true)
+        spec.contains(table.concat(coverage.summarize(info).reasons, ','), 'symbol_set_limited')
+        -- A tight budget shares rows across files instead of dropping the set.
+        output, info = explore.run(G, idx, 'SharedName', { budget = 1500 })
+        spec.truthy(#output <= 1500)
+        spec.contains(output, 'File/symbol set limited by the output budget:')
+        spec.contains(output, 'symbols listed.')
+        spec.truthy(info.symbol_set.listed > 0 and info.symbol_set.listed < info.symbol_set.symbols)
+        -- A tiny budget drops the set but keeps the limit visible.
+        output, info = explore.run(G, idx, 'SharedName', { budget = 256 })
+        spec.truthy(#output <= 256)
+        spec.equal(info.symbol_set.omitted, true); spec.equal(info.symbol_set_limited, true)
+        spec.contains(output, 'File/symbol set omitted by the output budget')
+        spec.equal(info.symbol_set.symbols, 18)
+        spec.equal(info.symbol_set.listed_files, 0)
+    end)
+    spec.it('keeps the queried declaration ahead of earlier neighbors under a tight budget', function()
+        local G, idx = project({ ['app.lua'] = 'local function helper() end\nfunction start() helper() end\n' })
+        local output, info = explore.run(G, idx, 'start', { budget = 900 })
+        spec.contains(output, 'app.lua\n  2 function start - starting symbol')
+        spec.equal(info.symbol_set.listed, 1)
+        spec.equal(info.symbol_set_limited, true)
+    end)
+    spec.it('accounts for named file headers inside the set budget', function()
+        local files, names = {}, {}
+        for i = 1, 10 do
+            names[i] = 'view' .. i .. '.lua'
+            files[names[i]] = 'function resize() end\n'
+        end
+        local G, idx = project(files)
+        local output, info = explore.run(G, idx, table.concat(names, ' '), { budget = 1500 })
+        local block = assert(output:match('(\n## Files and symbols.-)\n\n## '))
+        spec.truthy(#block <= 300)
+        spec.contains(block, info.symbol_set.listed_files .. ' of 10 files listed')
+        spec.truthy(info.symbol_set_limited)
+        spec.equal(info.symbol_set.files, 10)
+    end)
     spec.it('counts named files independently of starting symbols and labels generated outlines', function()
         local G, idx = project({ ['view.lua'] = 'local font_size = 16\nfunction resize_ui() end\n',
             ['theme.lua'] = 'local theme_color = 1\n' })

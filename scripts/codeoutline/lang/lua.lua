@@ -68,9 +68,24 @@ end
 
 -- Bound the source slice before normalizing whitespace, even for a call
 -- containing an entire table or anonymous function as an argument.
+local function receiver_end(T, i)
+    return T.k[i] == 'id' or is(T, i, ')') or is(T, i, ']')
+end
+
 local function computed_site(T, bracket, last)
     local first = bracket - 1
-    while is(T, first - 1, '.') and T.k[first - 2] == 'id' do first = first - 2 end
+    while first > 1 do
+        if T.k[first] == 'id' then
+            if not (is(T, first - 1, '.') or is(T, first - 1, ':')) or not receiver_end(T, first - 2) then break end
+            first = first - 2
+        elseif T.m[first] then
+            first = T.m[first]
+            if not receiver_end(T, first - 1) then break end
+            first = first - 1
+        else
+            break
+        end
+    end
     local start, finish = T.s[first], T.e[last]
     local limit = 160
     local expression = T.src:sub(start, math.min(finish, start + limit))
@@ -126,6 +141,7 @@ function M.parse(path, src, language, opts)
     local defs = {}            -- name tokens of definitions (not calls)
     -- innermost function node containing a token, for nesting/qualification
     local fn_stack = {}
+    local anonymous_until = {}
 
     local function add_import(path, kind, first, callee, arg)
         local imp = { path = path, line = T:line(callee), kind = kind }
@@ -200,12 +216,15 @@ function M.parse(path, src, language, opts)
                 r.nodes[node].qualified = sep_q
                 r.nodes[node].parent = parent
                 fn_stack[#fn_stack + 1] = node
+            elseif r.ordinary_bindings and parent and i > (anonymous_until[parent] or 0) then
+                anonymous_until[parent] = close
             end
-        elseif r.ordinary_bindings and is(T, i, '[') and T.k[i - 1] == 'id' then
+        elseif r.ordinary_bindings and is(T, i, '[') and receiver_end(T, i - 1) then
             -- Keep computed calls separate from indexed references. Their keys
             -- cannot identify a target by name.
             local close, owner = T.m[i], parent_at(i)
-            if owner and close and close > i + 1 and is(T, close + 1, '(') and T.m[close + 1]
+            if owner and i > (anonymous_until[owner] or 0)
+                and close and close > i + 1 and is(T, close + 1, '(') and T.m[close + 1]
                 and not (close == i + 2 and (T.k[i + 1] == 'str' or T.k[i + 1] == 'num')) then
                 local calls = r.computed_calls or {}
                 r.computed_calls = calls

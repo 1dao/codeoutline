@@ -1407,6 +1407,22 @@ function key() end
         spec.nil_value(output:find('calls: key', 1, true))
         svc.forget(root)
     end)
+    spec.it('keeps chained receivers and excludes calls owned by anonymous closures', function()
+        local source = [[function route(k)
+    factory().handlers[k](42)
+    tables[k][k](42)
+    getPlayer().skills[id].handlers[event]()
+    register(function() hidden[k]() end)
+    obj:lookup(k)[k]()
+end]]
+        local rec = ci.parse('route.lua', source, { ordinary_bindings = true })
+        local sites = rec.computed_calls[1]
+        spec.equal(#sites, 4)
+        spec.equal(sites[1].expression, 'factory().handlers[k](42)')
+        spec.equal(sites[2].expression, 'tables[k][k](42)')
+        spec.equal(sites[3].expression, 'getPlayer().skills[id].handlers[event]()')
+        spec.equal(sites[4].expression, 'obj:lookup(k)[k]()')
+    end)
     spec.it('bounds computed call diagnostics and keeps the relevant source window', function()
         local source = 'function route(key)\n' .. string.rep('    -- padding\n', 220)
             .. string.rep('    handlers[key]()\n', 6) .. string.rep('    -- padding\n', 220) .. 'end\n'

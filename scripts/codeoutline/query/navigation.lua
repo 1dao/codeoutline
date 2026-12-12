@@ -1453,7 +1453,7 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
         local found, recognized = events.definition(f, offset, doc:position(offset).line + 1)
         if recognized then
             local result = {}; for _, id in ipairs(found) do result[#result + 1] = (location(V, id)) end
-            return result, events.incomplete or V.js_context.workspace_incomplete, nil, true
+            return result, events.incomplete or V.js_context.workspace_incomplete
         end
     end
     local configured, incomplete
@@ -1462,7 +1462,7 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
     if not c or not c.decl and c.kind ~= 'call' and c.kind ~= 'member_call' and c.kind ~= 'new' then
         configured, incomplete = configured_definition(V, doc, offset)
     end
-    if configured then return configured, incomplete, nil, true end
+    if configured then return configured, incomplete end
     local line = doc:position(offset).line + 1
     if #targets == 0 and c and c.kind == 'call' and C_FAMILY[V.files[f].language] then
         -- Unknown build flags block execution binding, but F12 can still show
@@ -1486,7 +1486,7 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
         -- An import line: `require "a.b"`, `dofile("x.lua")`, `#include <x.h>`, `from . import m`.
         local files, matched = import_targets(V, f, line, offset)
         if #files > 0 or importer or is_lua and matched then
-            return files, V.js_context.include_incomplete or V.js_context.workspace_incomplete or V.js_context.go_incomplete or V.js_context.go_methods_incomplete or V.js_context.rust_incomplete or V.js_context.receiver_incomplete, nil, true
+            return files, V.js_context.include_incomplete or V.js_context.workspace_incomplete or V.js_context.go_incomplete or V.js_context.go_methods_incomplete or V.js_context.rust_incomplete or V.js_context.receiver_incomplete
         end
     end
     local native, native_incomplete = require('codeoutline.analysis.foreign_definition').resolve(
@@ -1523,7 +1523,7 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
         local member = c and (c.kind == 'member_call' or c.kind == 'member_symbol')
         local weak = member and (#ids ~= 1 or not supported_member_tag(V, f, c, ids[1]))
         return result, truncated or V.js_context.include_incomplete or V.js_context.workspace_incomplete
-            or V.js_context.go_incomplete or V.js_context.go_methods_incomplete or V.js_context.cpp_receivers_incomplete or V.js_context.rust_incomplete or V.js_context.receiver_incomplete, true, nil, weak
+            or V.js_context.go_incomplete or V.js_context.go_methods_incomplete or V.js_context.cpp_receivers_incomplete or V.js_context.rust_incomplete or V.js_context.receiver_incomplete, weak
     end
     if c.decl and is_decl(V.nodes[targets[1]]) then
         -- From a declaration, go to its definitions.
@@ -1681,16 +1681,14 @@ local function lexical_locations(V, ids, query, origin, offset, origin_call)
             end
         end
     end
-    if #dispatches == 0 then return {}, truncated end
-    if #comparisons == 20 then comparisons[20], truncated = nil, true end
     for _, result in ipairs(dispatches) do
         if #comparisons >= 20 then truncated = true; break end
         comparisons[#comparisons + 1] = result
     end
-    return #comparisons > 1 and comparisons or {}, truncated
+    return comparisons, truncated
 end
 
-local function lexical_definition(req, V, c, f, offset, deadline, allow_tags)
+local function lexical_definition(req, V, c, f, offset, deadline)
     local query = c and c.name
     local origin_call
     if not query then
@@ -1700,28 +1698,44 @@ local function lexical_definition(req, V, c, f, offset, deadline, allow_tags)
             if token <= T.n and T.s[token] - 1 <= offset then
                 local language = V.files[f].language
                 query = lexical_literal(T, token, language)
-                if query then origin_call = literal_call(T, token, language) end
+                if query then origin_call = literal_call(T, token, language)
+                elseif T.k[token] == 'id' then query = T:text(token) end
             end
         end
     end
-    if not c and not dispatch_literal_call(origin_call, V.files[f].language) then return nil end
-    if not query or #query > 256 or not query:find('[%w_]') then return nil end
+    if not query or query == '' then return end
     local ok, hits = pcall(req.bm25_definition, V.idx, query, deadline, c and c.recv)
     if not ok then
         if control.is_interrupted(hits) then error(hits, 0) end
         control.check()
         return
     end
-    if not hits or #hits == 0 or c and not allow_tags then return end
+    if not hits or #hits == 0 then return end
     local ids = lexical_ids(V, hits)
-    if not c then
-        return lexical_locations(V, ids, query, f, offset, origin_call)
-    end
-    local found, truncated = definition_tags(V, f, c, ids, nil, true)
+    local found, truncated = {}, false
+    if c then found, truncated = definition_tags(V, f, c, ids, nil, true) end
     local locations = {}
-    for _, id in ipairs(found) do locations[#locations + 1] = (location(V, id)) end
-    local supported = #found == 1 and supported_member_tag(V, f, c, found[1])
-    return locations, truncated, supported
+    if #found > 0 then
+        for _, id in ipairs(found) do locations[#locations + 1] = (location(V, id)) end
+        return locations, truncated
+    end
+
+    -- Empty semantic results never veto BM25. Keep definitions ahead of callers.
+    local others = {}
+    for _, id in ipairs(ids) do
+        local node = V.nodes[id]
+        local definition = node.name == query and not is_decl(node)
+            and (not c or c.kind ~= 'member_call' or DECLARABLE[node.kind] or node.kind == 'constructor')
+        if definition then locations[#locations + 1] = (location(V, id))
+        else others[#others + 1] = id end
+    end
+    if not c and #locations == 0 then
+        local literals, limited = lexical_locations(V, ids, query, f, offset, origin_call)
+        if #literals > 0 then return literals, limited end
+        truncated = limited
+    end
+    for _, id in ipairs(others) do locations[#locations + 1] = (location(V, id)) end
+    return locations, truncated
 end
 
 local function rank_definition_tags(lookup, V, c, hits, deadline)
@@ -1763,12 +1777,9 @@ function handlers.lsp_definition(req)
             return rank_definition_tags(req.bm25_definition, V, c, hits, math.min(started + 800, xtimer.now_ms() + 180))
         end
     end
-    local primary, incomplete, allow_tags, skip_lexical, weak_members = resolved_definition(V, doc, c, targets, f, offset, rank)
-    local first_candidate
-    if weak_members and #primary == 1 then
-        first_candidate, primary = primary[1], {}
-    end
-    if #primary > 0 or skip_lexical or not req.bm25_definition then return primary, incomplete end
+    local primary, incomplete, weak_members = resolved_definition(V, doc, c, targets, f, offset, rank)
+    if weak_members and #primary == 1 then primary = {} end
+    if #primary > 0 or not req.bm25_definition then return primary, incomplete end
     local deadline = math.min(started + 900, xtimer.now_ms() + 250)
     if xtimer.now_ms() >= deadline then return primary, incomplete end
     local previous, expired = control.callback, {}
@@ -1776,30 +1787,11 @@ function handlers.lsp_definition(req)
         if previous then previous() end
         if xtimer.now_ms() >= deadline then error(expired, 0) end
     end
-    local ok, result, limited, supported = pcall(lexical_definition, req, V, c, f, offset, deadline, allow_tags)
+    local ok, result, limited = pcall(lexical_definition, req, V, c, f, offset, deadline)
     control.callback = previous
     if not ok then
         if result == expired or tostring(result):find('source changed during query', 1, true) then return primary, incomplete end
         error(result, 0)
-    end
-    if weak_members and result then
-        if first_candidate then
-            local first = first_candidate.range.start
-            local duplicate = false
-            for _, candidate in ipairs(result) do
-                local start = candidate.range.start
-                if candidate.uri == first_candidate.uri and start.line == first.line and start.character == first.character then
-                    duplicate = true
-                    break
-                end
-            end
-            if not duplicate then
-                local limit = require('codeoutline.query.definition_candidates').MAX_RESULTS
-                if #result >= limit then result[#result], limited = nil, true end
-                table.insert(result, 1, first_candidate)
-            end
-        end
-        if #result < 2 and not supported then result = nil end
     end
     return result or primary, incomplete or not not limited
 end

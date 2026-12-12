@@ -225,12 +225,12 @@ overlay never writes to the resident tables.
   unresolved receiver; Go keeps its own method-set and package authority.
   Suggestions exclude call sites, unrelated private locals and source-file
   statics.
-  Go to Definition requires a matching qualified name for member fallback.
-  A known Lua receiver origin also limits the lookup to that origin. A lone
-  qualified match needs binding evidence, such as a known module origin or an
-  explicit global table assignment. Multiple qualified matches can be shown for
-  selection. Hover and agent queries can still offer unconfirmed same-name
-  members for an unresolved receiver.
+  Go to Definition first checks qualified member names and known Lua receiver
+  origins. When a lone candidate lacks binding evidence, it tries BM25.
+  If any BM25 candidates pass the qualified lookup, only those matches are
+  shown. Otherwise the full shortlist of locatable symbols is returned.
+  Same-name definitions come first, followed by other hits such as callers.
+  Each group retains its BM25 order.
   If no macro declaration is visible and there is no explicit undef or uncertain
   macro state, definition lookup may suggest same-name macro definitions elsewhere
   in the project. If uncertain or exhausted macro analysis yields no macro
@@ -275,12 +275,11 @@ overlay never writes to the resident tables.
   ignore rules; LSP-only search paths do not change the shared index inventory.
   C/C++ definition navigation can also read identifier tokens in another preprocessor
   branch; this lexical fallback does not add references or execution relationships.
-- BM25 string fallback starts at a literal argument to a recognized dispatch
-  call. A fallback list needs at least two locations and must include another
-  recognized dispatch site. Exact comparisons can accompany that site, and
-  remain searchable through explicit search. Ordinary log calls and string
-  assignments do not participate. For a project-specific dispatch API, use a
-  definition rule for its literal argument.
+- When definition lookup returns no locations, F12 tries BM25 for the symbol
+  or string under the cursor, including unresolved imports, events and RPCs.
+  For strings, same-name definitions come first. If none exist, exact
+  comparisons and dispatch sites take priority over broader symbol hits.
+  A cold snapshot builds in the background and the first request may be empty.
 - Hover shows the target's signature, kind, qualified name and location.
 - Signature help, triggered by `(` and `,`, finds the innermost open call before
   the cursor (commas inside nested calls, literals and brackets do not count),
@@ -359,7 +358,7 @@ multiple writes and assignments in other functions do not establish the source.
 Skynet module aliases are resolved before recognizing the factory. Matching
 uses exact relative path suffixes, and duplicate service filenames remain
 multiple candidates. A named service with no matching indexed file or handler
-returns no targets. Ordinary declaration candidates remain available when no
+falls back to project-wide BM25. Ordinary declaration candidates remain available when no
 service name can be established. A local table or parameter that shadows a
 configured target API blocks that rule for the call.
 
@@ -401,7 +400,7 @@ dispatch rules.
 A local table or a call resolved to its method blocks the prefixed rule for
 the shadowed API. When a parameter or an unresolved local could refer to that
 API, Go to Definition returns the distinct matching handler locations if
-there are at least two. A lone unconfirmed handler produces an empty result.
+there are at least two. A lone unconfirmed handler triggers BM25 fallback.
 
 For Lua navigation-only rules, `"kind": "definition"` with
 `"targetKind": "declaration"` maps the literal to a function or method

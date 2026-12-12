@@ -3222,7 +3222,25 @@ int luaopen_example_empty(lua_State *L) { return 0; }
         end)
         os.remove(config); if not ok then error(err, 0) end
     end)
-    spec.it('does not fall back when a named service or its handler is unavailable', function()
+    spec.it('promotes member definitions ahead of BM25 callers without losing ranked hits', function()
+        local path = 'rank_member.lua'
+        nav_write(path, 'function invoke(obj) local item = obj.value; item:refreshRanked() end\n'
+            .. 'function Alpha:refreshRanked() end\nfunction Beta:refreshRanked() end\n'
+            .. 'function relay(x) x:refreshRanked() end\n')
+        service.refresh(nav_root, { cache_path = nav_root .. '/cache.idx', lister = 'walk' })
+        local function hit(symbol, line, kind)
+            return { path = path, symbol = symbol, kind = kind, start_line = line }
+        end
+        local found = nav({ method = 'lsp_definition', uri = nav_uri(path),
+            position = { line = 0, character = 51 },
+            bm25_definition = function()
+                return { hit('relay', 4, 'function'), hit('Beta:refreshRanked', 3, 'method'),
+                    hit('invoke', 1, 'function'), hit('Alpha:refreshRanked', 2, 'method') }
+            end })
+        spec.equal(#found, 4)
+        for index, line in ipairs({ 2, 1, 3, 0 }) do spec.equal(found[index].range.start.line, line) end
+    end)
+    spec.it('queries BM25 when a named service or its handler is unavailable', function()
         local config = nav_root .. '/.codeoutline.json'
         nav_write('audit_empty_service.lua', 'local CMD = {}\nfunction CMD.other_handler() end\n')
         nav_write('audit_missing_handler.lua', 'local skynet = require "skynet"\n'
@@ -3236,9 +3254,9 @@ int luaopen_example_empty(lua_State *L) { return 0; }
                 local searched = false
                 local found = nav({ method = 'lsp_definition', uri = nav_uri('audit_missing_handler.lua'),
                     position = { line = pos[1], character = pos[2] },
-                    bm25_definition = function() searched = true end })
+                    bm25_definition = function(_, query) searched = query end })
                 spec.equal(#found, 0)
-                spec.equal(searched, false)
+                spec.equal(searched, 'service_scope_init')
             end
         end)
         os.remove(config); if not ok then error(err, 0) end

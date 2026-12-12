@@ -3291,25 +3291,6 @@ int luaopen_example_empty(lua_State *L) { return 0; }
         spec.equal(#found, 4)
         for index, line in ipairs({ 2, 1, 3, 0 }) do spec.equal(found[index].range.start.line, line) end
     end)
-    spec.it('resolves a registered service in a differently named entry file before BM25', function()
-        local config = nav_root .. '/.codeoutline.json'
-        nav_write('rpc_entry.lua', 'function CMD.fetchStatus() end\nskynet.register("status_service")\n')
-        nav_write('rpc_other.lua', 'function CMD.fetchStatus() end\n-- skynet.register("status_service")\n')
-        nav_write('rpc_client.lua', 'local target = "status_service"\nfunction Wrapper.fetchStatus()\n'
-            .. 'return dservice.call(target, "fetchStatus")\nend\n')
-        write(config, '{"rules":[{"kind":"target","language":"lua","call":"dservice.call","argument":2}]}')
-        service.refresh(nav_root, { cache_path = nav_root .. '/cache.idx', lister = 'walk' })
-        local ok, err = pcall(function()
-            local searched = false
-            local found = nav({ method = 'lsp_definition', uri = nav_uri('rpc_client.lua'),
-                position = { line = 2, character = 33 },
-                bm25_definition = function() searched = true end })
-            spec.equal(searched, false)
-            spec.equal(#found, 1)
-            spec.equal(found[1].uri, nav_uri('rpc_entry.lua'))
-        end)
-        os.remove(config); if not ok then error(err, 0) end
-    end)
     spec.it('queries BM25 when a named service or its handler is unavailable', function()
         local config = nav_root .. '/.codeoutline.json'
         nav_write('audit_empty_service.lua', 'local CMD = {}\nfunction CMD.other_handler() end\n')

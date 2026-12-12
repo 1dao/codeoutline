@@ -914,26 +914,7 @@ local function service_files(V, site, rule)
     end
     for _, file in ipairs(V.file_order) do control.check(); add(file) end
     for _, file in ipairs(V.new_files) do control.check(); add(file) end
-    return result, name
-end
-
--- A service can register a public name unrelated to its entry file.
--- Check only files containing a matching handler, once per rule.
-local function registers_service(V, file, name, deadline)
-    local draft = V.drafts[file]
-    if (draft and #draft.source or V.files[file].size or 0) > M.MAX_FILE_BYTES then return nil end
-    local doc = source_doc(V, file)
-    if not doc or not doc.source:find('register', 1, true) then return false end
-    local T = doc:tokens()
-    for i = 1, T.n do
-        if i % 128 == 0 then
-            control.check()
-            if os.clock() > deadline then return nil end
-        end
-        if T.k[i] == 'id' and T:text(i) == 'register' and call_name(T, i) == 'skynet.register'
-            and literal_argument(T, i, 1) == name then return true end
-    end
-    return false
+    return result
 end
 
 -- Shared rules reuse graph sites and aliases. String targets navigate to project
@@ -1066,9 +1047,7 @@ local function shared_definition(V, doc, offset, rules)
             event_keys[match.arg.literal] = true
         elseif rule.kind == 'target' then
             local name = match.arg.literal
-            local services, service_name
-            if language == 'lua' then services, service_name = service_files(V, match.site, rule) end
-            if services and next(services) then service_name = nil end
+            local services = language == 'lua' and service_files(V, match.site, rule)
             local short = name:match('([%w_]+)$')
             if short and name:match('^[%a_][%w_%.:>%-]*$') then
                 if rule.targetPrefix then
@@ -1081,15 +1060,9 @@ local function shared_definition(V, doc, offset, rules)
                     local node = V.nodes[id]
                     if DECLARABLE[node.kind] and V.files[V.node_file[id]].language == language
                         and (name == short or node.qualified == name)
+                        and (not services or services[V.node_file[id]])
                         and qualifier_matches(rule, graph.owner(node.qualified or node.name)) then
-                        local file = V.node_file[id]
-                        if service_name and services[file] == nil then
-                            services[file] = registers_service(V, file, service_name, deadline)
-                            if services[file] == nil then return finish(true) end
-                        end
-                        if (not services or services[file]) and add((location(V, id)), match.uncertain) then
-                            return finish(true)
-                        end
+                        if add((location(V, id)), match.uncertain) then return finish(true) end
                     end
                 end
             end

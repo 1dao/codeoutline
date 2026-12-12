@@ -231,6 +231,11 @@ overlay never writes to the resident tables.
   shown. Otherwise the full shortlist of locatable symbols is returned.
   Same-name definitions come first, followed by other hits such as callers.
   Each group retains its BM25 order.
+  BM25 uses the receiver as a ranking hint. Without a receiver, a direct
+  argument can use the immediately preceding string or identifier in the
+  same call, including across continued lines. Compound hints such as
+  `CacheSrv` and `cache_srv` also boost matching words in symbol owners,
+  filenames and directories before the shortlist is selected.
   If no macro declaration is visible and there is no explicit undef or uncertain
   macro state, definition lookup may suggest same-name macro definitions elsewhere
   in the project. If uncertain or exhausted macro analysis yields no macro

@@ -508,6 +508,14 @@ end
 -- Use the existing symbol and path tables. Prefix hints change ranking only.
 local function boost_prefix(header, scores, words, prefix)
     if not prefix or prefix == '' then return end
+    local parts, count = collect.tokenize(prefix)
+    local function overlaps(text)
+        if count < 2 then return false end
+        for part in pairs(collect.tokenize(text)) do
+            if parts[part] then return true end
+        end
+        return false
+    end
     prefix = prefix:lower()
     local strength = 0
     for _, word in ipairs(words) do
@@ -524,17 +532,23 @@ local function boost_prefix(header, scores, words, prefix)
         local file_id = location[1]
         local weight = path_scores[file_id]
         if not weight then
+            local source = header.files[file_id]:gsub('%.[^%./]+$', '')
             local path = header.files[file_id]:lower()
-            local stem = path:match('[^/]+$'):gsub('%.[^%.]+$', '')
+            local filename = source:match('[^/]+$')
+            local stem = filename:lower()
             if stem == prefix then weight = 4
             elseif ('/' .. path):find(directory, 1, true) then weight = 3
             elseif stem:sub(1, #prefix) == prefix and stem:sub(#prefix + 1, #prefix + 1):match('[_%.%-]') then
                 weight = 1
-            else weight = 0 end
+            else
+                weight = overlaps(filename) and 1.5 or 0
+                if count > 1 and overlaps(source:sub(1, -#filename - 1)) then weight = weight + 1 end
+            end
             path_scores[file_id] = weight
         end
         local owner = location[2]:match('([^.:]+)[.:]+[^.:]+$')
-        if owner and owner:lower() == prefix then weight = 5 end
+        if owner and owner:lower() == prefix then weight = 5
+        elseif owner and weight < 2 and overlaps(owner) then weight = 2 end
         if weight > 0 then scores[id] = score + weight * strength end
     end
 end

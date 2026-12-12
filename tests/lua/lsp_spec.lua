@@ -3222,6 +3222,39 @@ int luaopen_example_empty(lua_State *L) { return 0; }
         end)
         os.remove(config); if not ok then error(err, 0) end
     end)
+    spec.it('uses only an adjacent simple argument of the same call as a BM25 hint', function()
+        local cases = {
+            { 'lua', 'send(node, "CacheSrv", "refreshHint")', 'CacheSrv' },
+            { 'js', 'send("Other"); send("refreshHint");' },
+            { 'ts', 'send("Other", inner("refreshHint"));' },
+            { 'lua', 'send(getService(), "refreshHint")' },
+            { 'lua', 'send(obj.service, "refreshHint")' },
+            { 'py', 'send(cache_service,\n    "refreshHint")', 'cache_service' },
+            { 'cpp', 'void run() { send("CacheSrv", ' .. string.char(92) .. '\n "refreshHint"); }', 'CacheSrv' },
+            { 'go', 'package main\nfunc run() { send("CacheSrv", "refreshHint") }', 'CacheSrv' },
+            { 'java', 'class Demo { void run() { send("CacheSrv", "refreshHint"); } }', 'CacheSrv' },
+            { 'cs', 'class Demo { void Run() { Send("CacheSrv", "refreshHint"); } }', 'CacheSrv' },
+            { 'rs', 'fn run() { send("CacheSrv", "refreshHint"); }', 'CacheSrv' },
+            { 'kt', 'fun run() { send("CacheSrv", "refreshHint") }', 'CacheSrv' },
+            { 'c', 'void run() { send("Other"); send(cache_service, "refreshHint"); }', 'cache_service' },
+            { 'lua', 'send("Other", "CacheSrv", refreshHint)', 'CacheSrv' },
+            { 'lua', 'send("Other", cache.refreshHint())', 'cache' },
+        }
+        for i, case in ipairs(cases) do
+            case.path = 'hint_' .. i .. '.' .. case[1]
+            nav_write(case.path, case[2])
+        end
+        service.refresh(nav_root, { cache_path = nav_root .. '/cache.idx', lister = 'walk' })
+        for _, case in ipairs(cases) do
+            local doc = docs.read(nav_root .. '/' .. case.path)
+            local query, prefix
+            nav({ method = 'lsp_definition', uri = nav_uri(case.path),
+                position = doc:position(case[2]:find('refreshHint', 1, true)),
+                bm25_definition = function(_, name, _, hint) query, prefix = name, hint end })
+            spec.equal(query, 'refreshHint', case.path)
+            spec.equal(prefix, case[3], case.path)
+        end
+    end)
     spec.it('promotes member definitions ahead of BM25 callers without losing ranked hits', function()
         local path = 'rank_member.lua'
         nav_write(path, 'function invoke(obj) local item = obj.value; item:refreshRanked() end\n'

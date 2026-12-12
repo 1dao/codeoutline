@@ -1688,23 +1688,63 @@ local function lexical_locations(V, ids, query, origin, offset, origin_call)
     return comparisons, truncated
 end
 
+local function argument_token(T, i, step)
+    i = i + step
+    while T.k[i] == 'nl' or T:text(i) == '\\' and T.s[i + 1] and T:line(i + 1) > T:line(i) do
+        i = i + step
+    end
+    return i
+end
+
+-- Only a complete, adjacent argument of the innermost call can supply a hint.
+local function argument_prefix(T, token, language)
+    local comma = argument_token(T, token, -1)
+    if T:text(comma) ~= ',' then return end
+    local after = T:text(argument_token(T, token, 1))
+    if after ~= ',' and after ~= ')' then return end
+    local previous = argument_token(T, comma, -1)
+    local prefix = T.k[previous] == 'id' and T:text(previous) or lexical_literal(T, previous, language)
+    if not prefix then return end
+    local i = argument_token(T, previous, -1)
+    if T:text(i) ~= ',' and T:text(i) ~= '(' then return end
+    while i > 0 do
+        local word, pair = T:text(i), T.m[i]
+        if pair and pair < i then
+            i = pair
+        elseif word == '(' then
+            if pair and pair > token and T.k[i - 1] == 'id' and T:text(i - 2) ~= 'function' then
+                return prefix
+            end
+            return
+        elseif word == ';' or word == '[' or word == '{' then
+            return
+        end
+        if i % 128 == 0 then control.check() end
+        i = i - 1
+    end
+end
+
 local function lexical_definition(req, V, c, f, offset, deadline)
     local query = c and c.name
+    local prefix = c and c.recv
     local origin_call
-    if not query then
+    if not query or not prefix then
         local _, T = M.full(V, f)
         if T then
             local token = token_after(T, offset)
             if token <= T.n and T.s[token] - 1 <= offset then
                 local language = V.files[f].language
-                query = lexical_literal(T, token, language)
-                if query then origin_call = literal_call(T, token, language)
-                elseif T.k[token] == 'id' then query = T:text(token) end
+                if not query then
+                    query = lexical_literal(T, token, language)
+                    if query then origin_call = literal_call(T, token, language)
+                    elseif T.k[token] == 'id' then query = T:text(token) end
+                end
+                prefix = prefix or argument_prefix(T, token, language)
             end
         end
     end
     if not query or query == '' then return end
-    local ok, hits = pcall(req.bm25_definition, V.idx, query, deadline, c and c.recv)
+    local ok, hits = pcall(req.bm25_definition, V.idx, query, deadline, prefix)
     if not ok then
         if control.is_interrupted(hits) then error(hits, 0) end
         control.check()

@@ -7858,6 +7858,15 @@ function quartzLantern() emit('lantern filler quartz') end
         spec.equal(top[2].path, 'z/cache.lua')
         spec.equal(top[3].path, 'z/cache/automatic.lua')
         spec.equal(top[4].path, 'z/cache_worker.lua')
+        for _, prefix in ipairs({ 'CacheSrv', 'cache_srv' }) do
+            local partial = bm25.search(idx, file, 'finish', {match = 'all', limit = 30, prefix = prefix})
+            spec.equal(#partial, #plain)
+            spec.equal(partial[1].path, 'z/object.lua')
+            local positions = {}
+            for i, hit in ipairs(partial) do positions[hit.path] = i end
+            spec.truthy(positions['z/cache/automatic.lua'] <= 20)
+            spec.truthy(positions['z/cache_worker.lua'] <= 20)
+        end
         for _, hit in ipairs(hinted) do
             spec.truthy(ranks[hit.path])
             if hit.path == 'z/cache2/automatic.lua' or hit.path:sub(1, 1) == 'a' then

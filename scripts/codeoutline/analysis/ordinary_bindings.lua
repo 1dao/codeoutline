@@ -160,13 +160,13 @@ function M.context(G, ctx, source, options)
         return remember(rec, raw, { cpp_aliases = parsed.cpp_aliases, cpp_aliases_only = true,
             implementation_evidence = evidence }, #raw + count * 256 + #(parsed.cpp_aliases or {}) * 256)
     end
-    function C.data(f)
+    function C.data(f, raw)
         local rec = G.files[f]
         if rec.ordinary_bindings then return rec end -- explicit in-memory parse
         local cached = cached_data(rec)
         if cached and not cached.cpp_aliases_only then return cached end
         if not G.root and not source then return rec end
-        local raw = read_source(f)
+        raw = raw or read_source(f)
         cached = cached_data(rec, raw)
         if cached and not cached.cpp_aliases_only then return cached end
         local parsed = options.parsed and options.parsed(f)
@@ -189,6 +189,7 @@ function M.context(G, ctx, source, options)
             csharp_scopes = parsed.csharp_scopes, csharp_parameters = parsed.csharp_parameters, csharp_access = parsed.csharp_access }
         data.implementation_evidence = parsed.implementation_evidence
         data.lua_locals = parsed.lua_locals
+        data.computed_calls = parsed.computed_calls
         data.lua_factory_members = parsed.lua_factory_members
         data.lua_self = parsed.lua_self
         data.static_dispatch = parsed.static_dispatch
@@ -211,6 +212,9 @@ function M.context(G, ctx, source, options)
             static_count = static_count + 1 + #site.registrations
         end
         local self_weight, self_seen = 0, {}
+        for _, sites in pairs(data.computed_calls or {}) do
+            self_weight = self_weight + 64 + #sites * 320
+        end
         for _ in pairs(parsed.rust_instance or {}) do self_weight = self_weight + 32 end
         for _, header in pairs(parsed.rust_impls or {}) do
             self_weight = self_weight + 128 + #(header.path or '') + #(header.args or '') + #(header.trait or '')

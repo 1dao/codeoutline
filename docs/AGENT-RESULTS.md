@@ -88,6 +88,11 @@ for their declarations. The overview uses at most 20% of the output budget
 up to 3072 bytes and reports omitted files and symbols. `symbol_set_limited` marks any
 of these limits; rows dropped from the set alone do not set `output_truncated`.
 
+For Lua starting symbols and connecting paths, Explore reports computed calls
+such as `self.handlers[key](data)` with the source line and a bounded expression.
+These unresolved sites do not create call edges. Registry diagnostics take
+precedence when they already describe the same site.
+
 Explore counts distinct direct callers and callees by symbol ID, their files,
 and indexed call sites across all loaded edges before limiting the list to ten
 rows per direction. Shown and omitted counts refer to direct symbols. Tagged

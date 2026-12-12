@@ -1370,6 +1370,35 @@ spec.describe('agent exploration contract', function()
         spec.equal(info.symbol_set.omitted, false); spec.equal(info.symbol_set_limited, false)
         spec.nil_value(table.concat(coverage.summarize(info).reasons, ','):find('symbol_set_limited', 1, true))
     end)
+    spec.it('reports computed Lua calls on demand without inventing target edges', function()
+        local source = [[function route(key, data)
+    -- handlers[fake](data)
+    local example = "handlers[ignored](data)"
+    self.handlers[key](data)
+    self.handlers["fixed"](data)
+    local function child() hidden[key]() end
+end
+function key() end
+]]
+        spec.nil_value(ci.parse('route.lua', source).computed_calls)
+        local root = tmp_root .. '/computed_calls'
+        write(root .. '/route.lua', source)
+        local output, info = svc.explore(root, 'route', { cache_path = root .. '/cache.idx', lister = 'walk' })
+        spec.contains(output, 'unresolved at route.lua:4 via self.handlers[key](data): dynamic member call')
+        spec.equal(#info.path_breakpoints, 1)
+        spec.equal(info.resolution.unresolved_sites, 1)
+        spec.nil_value(output:find('calls: key', 1, true))
+        svc.forget(root)
+    end)
+    spec.it('bounds computed call diagnostics and keeps the relevant source window', function()
+        local source = 'function route(key)\n' .. string.rep('    -- padding\n', 220)
+            .. string.rep('    handlers[key]()\n', 6) .. string.rep('    -- padding\n', 220) .. 'end\n'
+        local G, idx = project({ ['route.lua'] = source })
+        local output, info = explore.run(G, idx, 'route')
+        spec.contains(output, '222\t    handlers[key]()')
+        spec.equal(#info.path_breakpoints, 4)
+        spec.truthy(info.path_breakpoints_truncated)
+    end)
     spec.it('counts direct sites and distinct neighbors across the display cap', function()
         local files = { ['target.lua'] = 'function target() end' }
         for i = 1, 12 do
@@ -1561,8 +1590,10 @@ spec.describe('agent exploration contract', function()
     spec.it('reports unresolved dispatch and bounded reference diagnostics without extra parsing', function()
         local G, idx = project({ ['dynamic.lua'] = 'local function leaf() end\nlocal handlers = { go = leaf }\n'
             .. 'function entry(key) handlers[key]() end\n' })
-        local _, info = explore.run(G, idx, 'entry')
+        local output, info = explore.run(G, idx, 'entry')
         spec.equal(info.query_stats.resolution.unresolved_sites, 1)
+        spec.contains(output, 'via handlers[key](): dynamic registry key')
+        spec.equal(#info.path_breakpoints, 1)
         spec.contains(table.concat(coverage.summarize(info).reasons, ','), 'unresolved_calls')
         local resolution = require('codeoutline.analysis.resolution')
         local status, observe = resolution.new()

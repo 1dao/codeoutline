@@ -430,7 +430,17 @@ function M.collect(r, T)
         elseif (T:text(tail) == '(' or not lua and T:text(tail) == ')' and T:text(tail + 1) == '('
             and T:text(i - 1) == '*' and T:text(i - 2) == '(' and T.m[i - 2] == tail)
             and owners[i] > 0 and (dynamic or slots[key]) then
-            data.sites[#data.sites + 1] = { from = owners[i], line = T:line(i), recv = T:text(i),
+            local expression
+            if dynamic and r.computed_calls then
+                for _, call in ipairs(r.computed_calls[owners[i]] or {}) do
+                    if call.bracket == i + 1 then
+                        call.registry = true
+                        expression = call.expression
+                        break
+                    end
+                end
+            end
+            data.sites[#data.sites + 1] = { from = owners[i], line = T:line(i), recv = T:text(i), expression = expression,
                 ref_recv = member == i + 1 and T:text(i) or false,
                 name = key, binding = b, slots = slots, dynamic = dynamic,
                 kind = lua and 'indirect:registry' or 'indirect:fn-pointer' }
@@ -525,7 +535,7 @@ function M.query(G, report, ctx)
                     end
                 end
                 if report and only and not next(seen) then report:add({ source = src, line = site.line,
-                    call = site.recv .. '.' .. (site.name or '?'), reason = site.dynamic and 'dynamic registry key'
+                    call = site.expression or site.recv .. '.' .. (site.name or '?'), reason = site.dynamic and 'dynamic registry key'
                         or 'static registration missing, overwritten or unsupported' }) end
             end
         end

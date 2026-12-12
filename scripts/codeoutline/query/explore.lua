@@ -861,6 +861,39 @@ local function run(G, idx, query, opts)
             sites = reports.capture_paths(G.report, { [seeds[1]] = seeds[1] }, seeds[1]) }
     end
     local breakpoints = reports.path_breakpoints(G.report, G, searches, connected)
+    -- Only named symbols and connecting paths need computed-call diagnostics.
+    local dynamic, possible = {}, {}
+    local function computed_calls(id)
+        local f = G.node_file[id]
+        local rec = G.files[f]
+        if rec.language ~= 'lua' then return end
+        if possible[f] == nil then
+            local source = checked_source(idx, rec.path)
+            possible[f] = source:find(']', 1, true) and source or false
+        end
+        if possible[f] then return G:computed_calls(id, possible[f]) end
+    end
+    for _, ids in ipairs({ seeds, spine }) do
+        for _, id in ipairs(ids) do
+            for _, site in ipairs(computed_calls(id) or {}) do
+                if #dynamic >= reports.MAX_PATH_BREAKPOINTS then
+                    breakpoints.truncated = true
+                    break
+                end
+                if not site.registry then
+                    dynamic[#dynamic + 1] = { status = 'unresolved', from = id, source = id, path = { id },
+                        line = site.line, call = site.expression, reason = 'dynamic member call' }
+                end
+            end
+        end
+    end
+    if #dynamic > 0 then
+        for _, entry in ipairs(breakpoints.entries) do
+            if #dynamic >= reports.MAX_PATH_BREAKPOINTS then breakpoints.truncated = true; break end
+            dynamic[#dynamic + 1] = entry
+        end
+        breakpoints.entries = dynamic
+    end
     local candidates = G:definition_candidates()
     G.stats.definition_candidates = candidates.stats
 
@@ -930,6 +963,12 @@ local function run(G, idx, query, opts)
     omitted = omitted or candidate_cut
 
     local focus = {}
+    for _, entry in ipairs(breakpoints.entries) do
+        if entry.reason == 'dynamic member call' or entry.reason == 'dynamic registry key' then
+            focus[entry.source] = focus[entry.source] or {}
+            table.insert(focus[entry.source], entry.line)
+        end
+    end
     for _, hops in ipairs(flow_edges) do
         for _, hop in ipairs(hops) do
             focus[hop.source] = focus[hop.source] or {}

@@ -618,6 +618,17 @@ function M.query(symbols, opts)
     js_context.ordinary = require('codeoutline.analysis.ordinary_bindings').context(symbols, js_context)
     js_context.lua.ordinary = js_context.ordinary
     Q.stats.ordinary = js_context.ordinary.stats
+    function Q:computed_calls(id, source)
+        local f = symbols.node_file[id]
+        local calls = js_context.ordinary.data(f, source).computed_calls
+        local sites = calls and calls[id - symbols.id_of[f][1] + 1]
+        if sites then
+            for i, site in ipairs(sites) do
+                if not site.registry then observe('computed:' .. id, i, 'call', nil, 'dynamic member call') end
+            end
+        end
+        return sites
+    end
     local macros = require('codeoutline.analysis.cpp.cpp_macros').context(symbols, js_context)
     Q.stats.macros = macros.stats
     Q.stats.workspace = js_context.workspace_stats

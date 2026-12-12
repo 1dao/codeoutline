@@ -10,6 +10,7 @@ local xscan = require('codeoutline.parsing.xscan')
 local common = require('codeoutline.parsing.common')
 
 local M = {}
+local MAX_COMPUTED_SITES = 5
 
 M.config = {
     keywords = {
@@ -186,6 +187,23 @@ function M.parse(path, src, language, opts)
                 r.nodes[node].qualified = sep_q
                 r.nodes[node].parent = parent
                 fn_stack[#fn_stack + 1] = node
+            end
+        elseif r.ordinary_bindings and is(T, i, '[') and T.k[i - 1] == 'id' then
+            -- Keep computed calls separate from indexed references. Their keys
+            -- cannot identify a target by name.
+            local close, owner = T.m[i], parent_at(i)
+            if owner and close and close > i + 1 and is(T, close + 1, '(') and T.m[close + 1]
+                and not (close == i + 2 and (T.k[i + 1] == 'str' or T.k[i + 1] == 'num')) then
+                local _, first = name_chain_left(T, i - 1)
+                local calls = r.computed_calls or {}
+                r.computed_calls = calls
+                calls[owner] = calls[owner] or {}
+                local sites = calls[owner]
+                -- One extra site lets the report flag a truncated list.
+                if #sites < MAX_COMPUTED_SITES then
+                    sites[#sites + 1] = { bracket = i, line = T:line(first),
+                        expression = common.sig(T, first, T.m[close + 1], 160) }
+                end
             end
         elseif k == 'kw' and T:text(i) == 'local' and not parent_at(i) and T.k[i + 1] == 'id' then
             -- top-level `local a, b = ...` (not `local function`)

@@ -23,7 +23,7 @@ function M.context(G, ctx, source, options)
     -- Retain only their small, validated alias lists for this query, so looking
     -- up another name does not repeatedly parse the same evicted headers.
     local query_aliases = {}
-    local max_alias_files, max_alias_bytes = options.max_alias_files or 256, options.max_alias_bytes or 1048576
+    local max_alias_files, max_alias_bytes = options.max_alias_files or 1024, options.max_alias_bytes or 1048576
     local function alias_list(rec, list)
         list = list or {}
         if not query_aliases[rec.nodes] then

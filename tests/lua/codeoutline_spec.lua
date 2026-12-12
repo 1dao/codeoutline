@@ -2301,18 +2301,19 @@ void UseTrailing() { Trailing()->Run(); }
     end)
     spec.it('reuses bounded query alias summaries after full-evidence eviction and validates them in the next query', function()
         local root = tmp_root .. '/cpp_alias_eviction'
-        for i = 1, 24 do write(root .. '/h' .. i .. '.hpp', 'struct Type' .. i .. ' {}; using Alias' .. i .. ' = Type' .. i .. ';\n') end
+        local headers = 300
+        for i = 1, headers do write(root .. '/h' .. i .. '.hpp', 'struct Type' .. i .. ' {}; using Alias' .. i .. ' = Type' .. i .. ';\n') end
         local idx, G = svc.get(root, { cache_path = root .. '/cache.idx', lister = 'walk' })
         local ordinary = require('codeoutline.analysis.ordinary_bindings')
         local storage = { entries = {}, order = {}, bytes = 0 }
         local C = ordinary.context(G, {}, nil, { cache = storage, max_files = 1 })
         for round = 1, 3 do
-            for i = 1, 24 do
+            for i = 1, headers do
                 local aliases = C.cpp_aliases(G.file_index['h' .. i .. '.hpp'])
                 spec.equal(aliases[1].name, 'Alias' .. i)
             end
         end
-        spec.equal(C.stats.parses, 24); spec.equal(C.stats.alias_files, 24)
+        spec.equal(C.stats.parses, headers); spec.equal(C.stats.alias_files, headers)
         spec.truthy(C.stats.alias_bytes <= 1048576); spec.equal(#storage.order, 1)
         local bounded = ordinary.context(G, {}, nil, { max_files = 1, max_alias_files = 1, max_alias_bytes = 512 })
         for round = 1, 2 do for i = 1, 24 do bounded.cpp_aliases(G.file_index['h' .. i .. '.hpp']) end end

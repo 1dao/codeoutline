@@ -96,18 +96,25 @@ local gc_every = gc_option('CODEOUTLINE_LSP_GC_EVERY', 1, 0)
 local requests = 0
 local gc_delay_ms = gc_option('CODEOUTLINE_LSP_GC_DELAY_MS', 1, 0)
 local gc_step_kb = gc_option('CODEOUTLINE_LSP_GC_STEP_KB', 8192, 1)
+local pressure_kb = gc_option('CODEOUTLINE_LSP_GC_PRESSURE_KB', 65536, 0)
+local live_kb, navigation_job
+local function collect_step(busy)
+    local pending = service.collect(gc_step_kb)
+    if not pending then live_kb = collectgarbage('count') end
+    if busy then memory.record('pressure_gc')
+    elseif not pending then memory.record('idle_gc_done') end
+    return pending
+end
 local timer_gc = require('codeoutline.runtime.idle_gc').new({
     delay_ms = gc_delay_ms,
     busy = function() return active ~= nil or #queue > 0 end,
     request = service.request_collection,
-    step = function()
-        local pending = service.collect(gc_step_kb)
-        if not pending then memory.record('idle_gc_done') end
-        return pending
-    end,
+    step = collect_step,
 })
 
 local function run(id, req, reply)
+    navigation_job = navigation.handles(req.method)
+    if navigation_job and not live_kb then live_kb = collectgarbage('count') end
     if memory.enabled then memory.begin(id, req, #queue) end
     if req.queue_until then assert(xthread.post(1, 'worker_started', id)) end
     -- Draft text applies even to a cancelled request: the session counts it as sent.
@@ -141,7 +148,17 @@ end
 local function resume(...)
     local ok, err = coroutine.resume(active, ...)
     if not ok then io.stderr:write('[codeoutline] index job failed: ', tostring(err), '\n') end
-    if coroutine.status(active) == 'dead' then active = nil; pool.bind(nil) end
+    if coroutine.status(active) == 'dead' then
+        active = nil
+        pool.bind(nil)
+        -- Sustained navigation may repeatedly cancel the idle timer. Advance
+        -- at most one step after the reply and after releasing the job stack.
+        if navigation_job and gc_every > 0 and requests % gc_every == 0 and pressure_kb > 0
+            and collectgarbage('count') >= live_kb + pressure_kb then
+            service.request_collection()
+            collect_step(true)
+        end
+    end
 end
 
 local function pump()

@@ -17,6 +17,7 @@ BM25 v4 的顶层目录仅保存分页信息。词典和精确匹配表按哈希
 | `CODEOUTLINE_LSP_GC_EVERY` | `1` | 每多少次 worker 回复触发回收；`0` 禁用主动调度，保留原有空闲 GC |
 | `CODEOUTLINE_LSP_GC_DELAY_MS` | `1` | 回复后 timer 延迟，毫秒 |
 | `CODEOUTLINE_LSP_GC_STEP_KB` | `8192` | 每次空闲回收的工作量参数 |
+| `CODEOUTLINE_LSP_GC_PRESSURE_KB` | `65536` | 导航请求连续到达时，Lua 堆较最近一轮回收后的基线增长达到此值，回复并释放请求协程后额外推进一步。设为 `0` 仅保留原有空闲策略 |
 | `CODEOUTLINE_MEMORY_POLICY` | `startup` | `default` 禁用加载期参数切换 |
 | `CODEOUTLINE_AGENT_GC` | `1` | `0` 禁用 Agent 操作后的完整 GC |
 | `CODEOUTLINE_LSP_MEMORY_TRACE` | 关闭 | 指定可写的 JSONL 文件路径，父目录需已存在。BM25 查询线程另写同路径加 `.6` |
@@ -25,7 +26,7 @@ BM25 v4 的顶层目录仅保存分页信息。词典和精确匹配表按哈希
 
 `ms` 是单调时钟毫秒数，`kb` 是当前线程 Lua 堆的 KiB 数，包含尚未回收的对象。相邻采样的差值是净变化，不能代表分配总量或进程工作集。用 `refresh` 的 `parsed`、`unchanged` 和 `saved` 判断索引变化。用 `builder_started` 和 `builder_closed` 区分后台构建与已有索引的 `header_read`、`header_decoded`。对比 `begin`、各查询阶段、`end` 与 `idle_gc_done` 判断临时对象是否回落。
 
-早期实验的 `CODEOUTLINE_LSP_GC_MODE` 不再选择回收模式：worker 返回后统一使用分步回收。0 ms timer 的实际延迟取决于原生运行时；本提交不包含原生轮询修改，建议使用默认 1 ms，不将 0 ms 当作提速保证。
+压力回收沿用 `CODEOUTLINE_LSP_GC_EVERY` 的触发频率和 `CODEOUTLINE_LSP_GC_STEP_KB` 的工作量，在日志中记为 `pressure_gc`。它不在挂起的请求中执行。早期实验的 `CODEOUTLINE_LSP_GC_MODE` 不再选择回收模式。0 ms timer 的实际延迟取决于原生运行时，建议使用默认 1 ms。
 
 ## Windows 实测（2026-10-30）
 

@@ -4857,7 +4857,7 @@ spec.describe('LSP navigation requests', function()
     spec.it('schedules timer GC after every worker reply, including failure and cancellation', function()
         local saved = { xthread = xthread, xshared = xshared, xtimer = xtimer,
             getenv = os.getenv, handles = navigation.handles, execute = navigation.execute,
-            collect = service.collect, request = service.request_collection }
+            collect = service.collect, request = service.request_collection, gc = collectgarbage }
         local ok, err = pcall(function()
             local pending, next_timer, steps, replies = {}, 0, 0, 0
             os.getenv = function(name)
@@ -4893,7 +4893,29 @@ spec.describe('LSP navigation requests', function()
                 spec.truthy(pending[next_timer])
             end
             pending[next_timer](); spec.equal(steps, 1)
+            -- Simulate heap pressure without allocating a large fixture.
+            local count = saved.gc('count')
+            collectgarbage = function(op, ...)
+                if op == 'count' then return count end
+                return saved.gc(op, ...)
+            end
+            local before = replies
+            navigation.execute = function()
+                count = count + 65537
+                spec.equal(steps, 1)
+                return { result = {} }
+            end
+            service.collect = function()
+                spec.equal(replies, before + 1)
+                steps = steps + 1
+                return true
+            end
+            worker.__thread_handle(1, 'run', 'pressure', { method = 'lsp_hover',
+                deadline = saved.xtimer.now_ms() + 10000 })
+            spec.equal(steps, 2)
+            spec.truthy(pending[next_timer])
         end)
+        collectgarbage = saved.gc
         xthread, xshared, xtimer, os.getenv = saved.xthread, saved.xshared, saved.xtimer, saved.getenv
         navigation.handles, navigation.execute = saved.handles, saved.execute
         service.collect, service.request_collection = saved.collect, saved.request

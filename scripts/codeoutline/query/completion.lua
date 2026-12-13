@@ -375,6 +375,35 @@ local function declarations(T, a, b, language, skip, out)
     end
 end
 
+-- Only inspect declarations on the path to the call. Completion may also
+-- suggest names from a finished block, which are unsafe F12 destinations.
+function M.local_call(rec, T, site, call)
+    local fn = rec.nodes[site.from]
+    local start = fn and fn.start_byte or 0
+    -- JS closures also capture bindings in enclosing blocks and modules.
+    if rec.language == 'javascript' or rec.language == 'typescript' or rec.language == 'arkts' then start = 0 end
+    local i = call - 1
+    while i > 0 and T.s[i] - 1 >= start do
+        if i % 256 == 0 then control.check() end
+        if T.m[i] and T.m[i] < i then
+            i = T.m[i]
+        elseif T.k[i] == 'id' and T:text(i) == site.name
+            and (is(T, i + 1, '=') or is(T, i + 1, ':=') or is(T, i + 1, ':')) then
+            local first, lower = i, math.max(1, i - 32)
+            while first > lower and T.s[first - 1] - 1 >= start
+                and T:line(first - 1) == T:line(i) and not is(T, first - 1, ';')
+                and not is(T, first - 1, '{') and T.k[first - 1] ~= 'indent'
+                and T.k[first - 1] ~= 'dedent' do first = first - 1 end
+            local entries = {}
+            declarations(T, first, i, rec.language, {}, entries)
+            for _, entry in ipairs(entries) do
+                if entry.at == i then return i end
+            end
+        end
+        i = i - 1
+    end
+end
+
 -- Imports usable as module receivers, from the current document's tokens.
 local function module_aliases(T, language)
     local out = {}

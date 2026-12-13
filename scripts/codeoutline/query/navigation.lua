@@ -1281,6 +1281,8 @@ local function at(req)
             if binding and binding.parameter then
                 c.parameter = doc:range(T.s[binding.token] - 1, T.e[binding.token])
                 return V, doc, c, targets, f, offset
+            elseif binding and not binding.imported and c.kind == 'call' then
+                c.local_call = binding.token
             end
         end
         c.line = doc:position(c.first).line + 1
@@ -1460,6 +1462,15 @@ function handlers.lsp_implementation(req)
     return result, relationships.incomplete
 end
 
+local function token_after(T, offset)
+    local low, high = 1, T.n + 1
+    while low < high do
+        local middle = math.floor((low + high) / 2)
+        if T.e[middle] <= offset then low = middle + 1 else high = middle end
+    end
+    return low
+end
+
 local function resolved_definition(V, doc, c, targets, f, offset, rank)
     if c and c.parameter then return { { uri = doc.uri, range = c.parameter } } end
     if not c and (V.files[f].language == 'javascript' or V.files[f].language == 'typescript') then
@@ -1523,6 +1534,15 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
                 return result, info.truncated
             end
         end
+        -- A resolved implementation takes precedence over the local alias.
+        if c and not c.decl and not c.recv and c.kind == 'call' then
+            local rec, T = M.full(V, f)
+            local token = c.local_call
+            if T and rec.language ~= 'lua' then
+                token = require('codeoutline.query.completion').local_call(rec, T, c, token_after(T, c.first))
+            end
+            if token then return { { uri = doc.uri, range = doc:range(T.s[token] - 1, T.e[token]) } } end
+        end
         if c and c.recv and V.files[f].language == 'lua' then
             local _, T = M.full(V, f)
             local binding = T and require('codeoutline.analysis.lua.lua_bindings').local_declaration(T, c.recv, c.first)
@@ -1555,15 +1575,6 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
     local result = {}
     for _, id in ipairs(targets) do result[#result + 1] = (location(V, id)) end
     return result, V.js_context.include_incomplete or V.js_context.workspace_incomplete or V.js_context.go_incomplete or V.js_context.go_methods_incomplete or V.js_context.cpp_receivers_incomplete or V.js_context.rust_incomplete or V.js_context.receiver_incomplete
-end
-
-local function token_after(T, offset)
-    local low, high = 1, T.n + 1
-    while low < high do
-        local middle = math.floor((low + high) / 2)
-        if T.e[middle] <= offset then low = middle + 1 else high = middle end
-    end
-    return low
 end
 
 local function lexical_literal(T, token, language)

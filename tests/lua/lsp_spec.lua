@@ -3255,6 +3255,48 @@ int luaopen_example_empty(lua_State *L) { return 0; }
             spec.equal(prefix, case[3], case.path)
         end
     end)
+    spec.it('uses visible local call aliases before searching BM25 for callers', function()
+        local cases = {
+            lua = 'local invokeAlias = table.insert\nfunction run() invokeAlias() end',
+            js = 'const invokeAlias = api.run;\nfunction run() { { const invokeAlias = other; } invokeAlias(); }',
+            ts = 'function run() { const invokeAlias = api.run;\ninvokeAlias(); }',
+            py = 'def run():\n    invokeAlias = api.run\n    invokeAlias()',
+            go = 'package main\nfunc run() { invokeAlias := api.Run\ninvokeAlias() }',
+            rs = 'fn run() { let invokeAlias = api::run;\ninvokeAlias(); }',
+            kt = 'fun run() { val invokeAlias = api::run\ninvokeAlias() }',
+            cpp = 'void run() { auto invokeAlias = api::run;\ninvokeAlias(); }',
+            c = 'void run() { Callback invokeAlias = handler;\ninvokeAlias(); }',
+            cs = 'class A { void Run() { Action invokeAlias = api.Run;\ninvokeAlias(); } }',
+        }
+        for ext, source in pairs(cases) do nav_write('alias_call.' .. ext, source) end
+        service.refresh(nav_root, { cache_path = nav_root .. '/cache.idx', lister = 'walk' })
+        local failed = {}
+        for ext, source in pairs(cases) do
+            local uri = nav_uri('alias_call.' .. ext)
+            local doc = docs.new(uri, source)
+            local searched = false
+            local found = nav({ method = 'lsp_definition', uri = uri,
+                position = doc:position(source:find('invokeAlias()', 1, true)),
+                bm25_definition = function() searched = true; return {} end })
+            if searched or #found ~= 1 or found[1].uri ~= uri
+                or doc:offset(found[1].range.start) ~= source:find('invokeAlias', 1, true) - 1
+                or range_text('alias_call.' .. ext, found[1].range) ~= 'invokeAlias' then
+                failed[#failed + 1] = ext
+            end
+        end
+        spec.equal(table.concat(failed, ','), '')
+    end)
+    spec.it('keeps BM25 fallback when a local alias is out of scope', function()
+        local path = 'closed_alias.js'
+        nav_write(path, 'function run() { { const closedAlias = api.run; }\nclosedAlias(); }')
+        service.refresh(nav_root, { cache_path = nav_root .. '/cache.idx', lister = 'walk' })
+        local query
+        local found = nav({ method = 'lsp_definition', uri = nav_uri(path),
+            position = { line = 1, character = 3 },
+            bm25_definition = function(_, name) query = name; return {} end })
+        spec.equal(query, 'closedAlias')
+        spec.equal(#found, 0)
+    end)
     spec.it('skips the forwarding wrapper but keeps another same-file command definition', function()
         local path = 'forward_command.lua'
         local call = '    return dispatch("Alias", "fetchRecord")'

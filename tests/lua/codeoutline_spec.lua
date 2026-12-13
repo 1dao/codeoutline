@@ -6663,6 +6663,22 @@ int luaopen_native(lua_State *L) { luaL_newlib(L, funcs); return 1; }]])
 end)
 
 spec.describe('query-time C and C++ macro visibility', function()
+    spec.it('shares validated directive summaries without retaining old draft bindings', function()
+        local ordinary = require('codeoutline.analysis.ordinary_bindings')
+        local rec = { path = 'header.h', language = 'cpp', nodes = {} }
+        local cache = { entries = {}, order = {}, bytes = 0 }
+        local function events(source)
+            return ordinary.context({ files = {rec} }, {}, function() return source end,
+                { cache = cache }).macros(1)
+        end
+        local first = events('#define A 1\n')
+        spec.equal(events('#define A 1\n'), first)
+        local changed = events('#define B 1\n')
+        spec.equal(changed[1].name, 'B')
+        rec.nodes = {}
+        spec.truthy(events('#define B 1\n') ~= changed)
+    end)
+
     spec.it('extracts the same directive summaries without a full syntax or binding parse', function()
         local macros = require('codeoutline.analysis.cpp.cpp_macros')
         local cases = {

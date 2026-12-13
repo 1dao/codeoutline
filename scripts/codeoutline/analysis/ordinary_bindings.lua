@@ -131,7 +131,42 @@ function M.context(G, ctx, source, options)
         if cached and not cached.cpp_aliases_only then return cached.cpp_macros end
         -- Macro visibility needs directive events, not a second syntax tree,
         -- receiver bindings or implementation evidence for the whole header.
-        return require('codeoutline.analysis.cpp.cpp_macros').summary(rec, raw)
+        local macros = require('codeoutline.analysis.cpp.cpp_macros')
+        if not options.cache then return macros.summary(rec, raw) end
+        -- Reuse only source directives. Visibility, include choices and the
+        -- active preprocessor environment still belong to this query.
+        local pages = storage.directives
+        if not pages then
+            pages = { entries = {}, order = {}, bytes = 0, owners = setmetatable({}, { __mode = 'v' }) }
+            storage.directives = pages
+        end
+        local key = rec.path
+        local entry = pages.entries[key]
+        local checksum = xcompress and xcompress.crc32 and xcompress.crc32(raw) or xutils.sha256_hex(raw)
+        if entry and pages.owners[key] == rec.nodes and entry.language == rec.language
+            and entry.size == #raw and entry.checksum == checksum then return entry.events end
+        local events = macros.summary(rec, raw)
+        local weight = 256 + #key + #events * 512
+        for _, e in ipairs(events) do
+            weight = weight + #(e.name or '') + #(e.expression or '') + #(e.path or '')
+        end
+        if entry then
+            pages.bytes = pages.bytes - entry.weight
+            pages.entries[key], pages.owners[key] = nil, nil
+            for i, old in ipairs(pages.order) do if old == key then table.remove(pages.order, i); break end end
+        end
+        if weight <= 4 * 1024 * 1024 then
+            while #pages.order >= 256 or pages.bytes + weight > 4 * 1024 * 1024 do
+                local old = table.remove(pages.order, 1)
+                pages.bytes = pages.bytes - pages.entries[old].weight
+                pages.entries[old], pages.owners[old] = nil, nil
+            end
+            pages.order[#pages.order + 1], pages.owners[key] = key, rec.nodes
+            pages.entries[key] = { events = events, weight = weight, language = rec.language,
+                checksum = checksum, size = #raw }
+            pages.bytes = pages.bytes + weight
+        end
+        return events
     end
     -- Inheritance queries need class headers and aliases, not every call,
     -- receiver, type-use site and method signature in the file.

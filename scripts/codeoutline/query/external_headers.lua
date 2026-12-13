@@ -1,6 +1,6 @@
 -- Declaration navigation in selected external headers. Never extend the index.
 local M = { MAX_FILES = 64, MAX_PROJECT_FILES = 128, MAX_BYTES = 4 * 1024 * 1024,
-    MAX_FILE_BYTES = 1024 * 1024, CACHE_FILES = 32, CACHE_BYTES = 8 * 1024 * 1024, TIME_MS = 500 }
+    MAX_FILE_BYTES = 1024 * 1024, CACHE_FILES = 64, CACHE_BYTES = 8 * 1024 * 1024, TIME_MS = 500 }
 local paths, control = require('codeoutline.shared.path'), require('codeoutline.shared.control')
 local cache, order, cache_bytes, scanner = {}, {}, 0, nil
 local function directory(file) return file:match('^(.*)/[^/]+$') end
@@ -20,7 +20,10 @@ local function read(file, info)
     if #raw > M.MAX_FILE_BYTES or info.bytes > M.MAX_BYTES then info.truncated = true; return nil end
     local crc = xcompress and xcompress.crc32 and xcompress.crc32(raw) or xutils.sha256_hex(raw)
     local key, entry = paths.key(file), cache[paths.key(file)]
-    if entry and entry.crc == crc and entry.size == #raw then return entry end
+    if entry and entry.crc == crc and entry.size == #raw then
+        info.hits = info.hits + 1
+        return entry
+    end
     if entry then
         cache_bytes = cache_bytes - entry.weight; cache[key] = nil
         for i, old in ipairs(order) do if old == key then table.remove(order, i); break end end
@@ -82,7 +85,7 @@ local function declarations(entry, name, type_site, prefix)
 end
 
 function M.find(G, f, site, ctx, system_directories, completion)
-    local info = { files = 0, bytes = 0, truncated = false }
+    local info = { files = 0, hits = 0, bytes = 0, truncated = false }
     local type_site = site and site.kind == 'type' and site.reason == 'unresolved type'
         and not site.recv and site.evidence and site.evidence.written == site.name
         and not site.evidence.value_shadowed
@@ -97,8 +100,10 @@ function M.find(G, f, site, ctx, system_directories, completion)
         if xtimer.now_ms() - started >= M.TIME_MS then info.truncated = true; return true end
         return false
     end
+    local roots_by_policy = {}
     local function dirs(owner)
         local policy = includes.policy(G, owner, ctx)
+        if roots_by_policy[policy] then return roots_by_policy[policy] end
         local result = {}
         local function add_root(dir)
             control.check()
@@ -110,6 +115,7 @@ function M.find(G, f, site, ctx, system_directories, completion)
             defaults = defaults or (type(system_directories) == 'function' and system_directories() or system_directories or {})
             for _, dir in ipairs(defaults) do add_root(dir) end
         end
+        roots_by_policy[policy] = result
         return result
     end
     local function add(file, roots)
@@ -152,7 +158,9 @@ function M.find(G, f, site, ctx, system_directories, completion)
                         if file then
                             file = existing(file)
                             if file and not paths.contains(G.root, file) then
-                                roots[#roots + 1] = directory(file); add(file, roots)
+                                local selected_roots = { table.unpack(roots) }
+                                selected_roots[#selected_roots + 1] = directory(file)
+                                add(file, selected_roots)
                             end
                         elseif not selected then add(locate(imp, roots), roots) end
                     end

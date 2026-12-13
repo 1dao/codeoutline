@@ -1503,7 +1503,8 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
     if #targets == 0 then
         if C_FAMILY[V.files[f].language] then
             local entries, info = require('codeoutline.query.external_headers').find(V, f, c, V.js_context, probe_includes)
-            memory.record('headers')
+            if memory.enabled then memory.record('headers', { files = info.files, hits = info.hits,
+                bytes = info.bytes, truncated = info.truncated }) end
             if #entries > 0 then
                 local result = {}
                 for _, entry in ipairs(entries) do

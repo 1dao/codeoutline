@@ -8,6 +8,8 @@ timer 在 worker 的 `__init` 中初始化，不创建额外线程或 GC 协程�
 
 ## 配置
 
+BM25 v4 的顶层目录仅保存分页信息。词典和精确匹配表按哈希分桶，文件、符号位置和文本块目录按连续 ID 分页。每个读取线程缓存最近使用的目录页，最多 512 页、编码后合计 4 MiB。该限制不包括解码后的 Lua 对象、倒排列表和查询临时数据。切换目录摘要时会更换缓存。自动索引首次需要旧版快照时会在后台重建 BM25，基础索引格式不变。
+
 默认无需编辑器环境变量。可选覆盖：
 
 | 环境变量 | 默认 | 用途 |
@@ -17,6 +19,11 @@ timer 在 worker 的 `__init` 中初始化，不创建额外线程或 GC 协程�
 | `CODEOUTLINE_LSP_GC_STEP_KB` | `8192` | 每次空闲回收的工作量参数 |
 | `CODEOUTLINE_MEMORY_POLICY` | `startup` | `default` 禁用加载期参数切换 |
 | `CODEOUTLINE_AGENT_GC` | `1` | `0` 禁用 Agent 操作后的完整 GC |
+| `CODEOUTLINE_LSP_MEMORY_TRACE` | 关闭 | 指定可写的 JSONL 文件路径，父目录需已存在。BM25 查询线程另写同路径加 `.6` |
+
+在启动语言服务器前设置日志路径。日志按行追加，包含文件名、光标位置和 worker 请求编号，不含源码。诊断结束后取消环境变量并重启服务。逐条写盘会影响耗时，建议限定采样时间。
+
+`ms` 是单调时钟毫秒数，`kb` 是当前线程 Lua 堆的 KiB 数，包含尚未回收的对象。相邻采样的差值是净变化，不能代表分配总量或进程工作集。用 `refresh` 的 `parsed`、`unchanged` 和 `saved` 判断索引变化。用 `builder_started` 和 `builder_closed` 区分后台构建与已有索引的 `header_read`、`header_decoded`。对比 `begin`、各查询阶段、`end` 与 `idle_gc_done` 判断临时对象是否回落。
 
 早期实验的 `CODEOUTLINE_LSP_GC_MODE` 不再选择回收模式：worker 返回后统一使用分步回收。0 ms timer 的实际延迟取决于原生运行时；本提交不包含原生轮询修改，建议使用默认 1 ms，不将 0 ms 当作提速保证。
 

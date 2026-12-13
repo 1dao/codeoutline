@@ -7,6 +7,8 @@ local snapshot = require('codeoutline.bm25.snapshot')
 local control = require('codeoutline.shared.control')
 local pool = require('codeoutline.indexing.parse_pool')
 local shared = assert(xshared.dict('codeoutline_control'))
+local trace = os.getenv('CODEOUTLINE_LSP_MEMORY_TRACE')
+local memory = trace and trace ~= '' and require('codeoutline.runtime.memory_trace')
 local job, owner, item
 
 local function build(item)
@@ -79,7 +81,9 @@ return {
     end,
     __thread_handle = function(_, op, owner_or_token, item_or_results, failure)
         if op == 'bm25_lookup' then
+            if memory then memory.record('lookup_begin', { token = item_or_results }) end
             local ok, result = lookup(failure)
+            if memory then memory.record('lookup_end', { token = item_or_results, ok = ok }) end
             xthread.post(owner_or_token, 'bm25_lookup_done', item_or_results, ok, result)
         elseif op == 'bm25_build' then
             owner, item = owner_or_token, item_or_results

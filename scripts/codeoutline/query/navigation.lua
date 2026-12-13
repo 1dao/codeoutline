@@ -192,6 +192,7 @@ local function recursive(node, recv)
 end
 
 -- Targets of one occurrence of name in file f, enclosed by node index from.
+local memory = require('codeoutline.runtime.memory_trace')
 local function resolve_site(V, f, from, name, kind, recv, evidence, offset, index, cursor_line, definition)
     if kind == 'type' then
         local site = type(evidence) == 'table' and evidence
@@ -211,7 +212,9 @@ local function resolve_site(V, f, from, name, kind, recv, evidence, offset, inde
     elseif kind == 'member_symbol' then rkind, accept = 'member_call', ANY
     elseif definition and kind == 'member_call' and V.files[f].language == 'cpp' then accept = ANY end
     local site_line = index and V.files[f].refs.line[index] or cursor_line
+    if definition and memory.enabled then memory.record('dependencies', { kind = kind }) end
     local targets, reason, macro_state = graph.resolve(V, f, src, name, rkind, recv or nil, direct, paired, accept, evidence, V.js_context, site_line, offset)
+    if definition then memory.record('graph') end
     targets = targets or {}
     if kind == 'symbol' then
         local kept = {}
@@ -1255,8 +1258,10 @@ local function at(req)
     local V = view(req.session, req.root, req.includePaths)
     local f = V.add(doc)
     if not f then return nil end
+    memory.record('view')
     local offset = doc:offset(req.position)
     local c = cursor(doc, offset, V, f, req.method == 'lsp_definition')
+    memory.record('cursor')
     local targets, reason, evidence, macro_state = {}
     if c and c.decl then targets = { V.id_of[f][c.decl] }
     elseif c then
@@ -1461,6 +1466,7 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
     -- call/declaration itself. Avoid collecting dispatch sites for ordinary F12.
     if not c or not c.decl and c.kind ~= 'call' and c.kind ~= 'member_call' and c.kind ~= 'new' then
         configured, incomplete = configured_definition(V, doc, offset)
+        memory.record('configured')
     end
     if configured then return configured, incomplete end
     local line = doc:position(offset).line + 1
@@ -1468,6 +1474,7 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
         -- Unknown build flags block execution binding, but F12 can still show
         -- the macro declaration sites that may be active at this call.
         local _, definitions = require('codeoutline.analysis.cpp.cpp_macros').resolve(V, f, c.name, line, V.js_context, true)
+        memory.record('macros')
         if definitions and #definitions > 0 then targets = definitions end
     end
     -- Selecting a loader's member asks for that value, not the imported file.
@@ -1492,9 +1499,11 @@ local function resolved_definition(V, doc, c, targets, f, offset, rank)
     local native, native_incomplete = require('codeoutline.analysis.foreign_definition').resolve(
         V, doc, c, targets, f, offset, deps, source_doc, location, M.MAX_FILE_BYTES)
     if native then return native, native_incomplete end
+    memory.record('foreign')
     if #targets == 0 then
         if C_FAMILY[V.files[f].language] then
             local entries, info = require('codeoutline.query.external_headers').find(V, f, c, V.js_context, probe_includes)
+            memory.record('headers')
             if #entries > 0 then
                 local result = {}
                 for _, entry in ipairs(entries) do
@@ -1844,12 +1853,14 @@ function handlers.lsp_definition(req)
     local V, doc, c, targets, f, offset = at(req)
     if not V then return false end
     local rank
+    memory.record('resolved_site')
     if c and req.bm25_definition then
         rank = function(hits)
             return rank_definition_tags(req.bm25_definition, V, c, hits, math.min(started + 800, xtimer.now_ms() + 180))
         end
     end
     local primary, incomplete, weak_members = resolved_definition(V, doc, c, targets, f, offset, rank)
+    memory.record('primary')
     if weak_members and #primary == 1 then primary = {} end
     if #primary > 0 or not req.bm25_definition then return primary, incomplete end
     local deadline = math.min(started + 900, xtimer.now_ms() + 250)
@@ -1860,6 +1871,7 @@ function handlers.lsp_definition(req)
         if xtimer.now_ms() >= deadline then error(expired, 0) end
     end
     local ok, result, limited = pcall(lexical_definition, req, V, c, f, offset, deadline)
+    memory.record('lexical')
     control.callback = previous
     if not ok then
         if result == expired or tostring(result):find('source changed during query', 1, true) then return primary, incomplete end

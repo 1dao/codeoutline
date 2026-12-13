@@ -16,7 +16,9 @@ local POSTING_RUN_BYTES = 8 * 1024 * 1024
 local POSTING_PARTITIONS = 32
 local GC_BATCH_BYTES = 512 * 1024
 local GC_STEP_KB = 512
-local cached_digest, cached_header
+local directory = require('codeoutline.bm25.directory')
+local cached_digest, cached_header, cached_pages
+local memory = require('codeoutline.runtime.memory_trace')
 
 -- Drive GC by completed work so temporary batches can be reclaimed while the
 -- live postings grow. Keep the collector settings of the calling Lua state.
@@ -247,6 +249,7 @@ local function write_index(output, spool, totals, lengths, header, gc_step)
         gc_step(entry[2])
     end
     exact = nil
+    directory.write(header, write_block, gc_step)
     local encoded = cmsgpack.pack(header)
     assert(output:write(encoded, xutils.sha256_hex(encoded), string.format('%016d', #encoded)))
     return records, offset + #encoded + TRAILER_SIZE
@@ -316,10 +319,13 @@ local function open_header(file)
     if digest ~= cached_digest then
         local encoded = read_at(file, offset, length)
         assert(xutils.sha256_hex(encoded) == digest, 'corrupt BM25 header')
+        if memory.enabled then memory.record('header_read', { bytes = length }) end
         local header = cmsgpack.unpack(encoded)
-        assert(header.version == 1 or header.version == 2 or header.version == snapshot.version,
+        memory.record('header_decoded')
+        assert(header.version == 1 or header.version == 2 or header.version == 3 or header.version == snapshot.version,
             'unsupported BM25 index version; rebuild it')
         cached_digest, cached_header = digest, header
+        cached_pages = directory.cache()
     end
     local first = #magic
     if cached_header.version >= 2 then
@@ -465,41 +471,42 @@ local function boost_candidates(file, header, first, boundary, scores, counts, w
         if not entry then return exact end
         strength = strength + entry[4]
     end
-    -- Group by block so each compressed passage is read at most once per query.
-    local groups, scanned = {}, 0
+    -- IDs follow file and passage order. Stream through each page once even
+    -- when the candidate set is much larger than the directory cache.
+    local ids, scanned = {}, 0
     for id in pairs(scores) do
         scanned = scanned + 1
         if scanned % 128 == 0 then control.check() end
         if not counts or counts[id] == #words then
-            local blocks = header.passages[header.locations[id][1]]
-            local offset = id - blocks[1]
-            local entry = blocks[2 + math.floor(offset / PASSAGE_BLOCK)]
-            local group = groups[entry]
-            if not group then group = {}; groups[entry] = group end
-            group[#group + 1] = id
+            ids[#ids + 1] = id
         end
     end
-    if not next(groups) then return exact end
+    if #ids == 0 then return exact end
+    table.sort(ids)
     local decoder = xcompress.new_decompressor()
     local left_boundary, right_boundary = literal:sub(1, 1):match('[%w_$]'), literal:sub(-1):match('[%w_$]')
-    for entry, ids in pairs(groups) do
-        control.check()
-        local data = read_data(file, entry, first, boundary)
-        local passages = cmsgpack.unpack(assert(decoder:deflate(data, entry[4]), 'corrupt BM25 passages'))
-        for _, id in ipairs(ids) do
-            local location = header.locations[id]
-            local offset = id - header.passages[location[1]][1]
-            local passage = passages[1 + offset % PASSAGE_BLOCK]
-            local best
-            for _, text in ipairs({location[2], header.files[location[1]], passage[1], passage[2]}) do
-                if not exact[id] and contains_literal(text, literal, left_boundary, right_boundary) then exact[id] = true end
-                if #words > 1 and best ~= 0 and text ~= '' then
-                    local gap = collect.gap(text, terms, #words)
-                    if gap and (not best or gap < best) then best = gap end
-                end
-            end
-            if best then scores[id] = scores[id] + strength / (1 + best) end
+    local previous, passages
+    for _, id in ipairs(ids) do
+        local location = header.locations[id]
+        local blocks = header.passages[location[1]]
+        local offset = id - blocks[1]
+        local entry = blocks[2 + math.floor(offset / PASSAGE_BLOCK)]
+        if entry ~= previous then
+            control.check()
+            local data = read_data(file, entry, first, boundary)
+            passages = cmsgpack.unpack(assert(decoder:deflate(data, entry[4]), 'corrupt BM25 passages'))
+            previous = entry
         end
+        local passage = passages[1 + offset % PASSAGE_BLOCK]
+        local best
+        for _, text in ipairs({location[2], header.files[location[1]], passage[1], passage[2]}) do
+            if not exact[id] and contains_literal(text, literal, left_boundary, right_boundary) then exact[id] = true end
+            if #words > 1 and best ~= 0 and text ~= '' then
+                local gap = collect.gap(text, terms, #words)
+                if gap and (not best or gap < best) then best = gap end
+            end
+        end
+        if best then scores[id] = scores[id] + strength / (1 + best) end
     end
     decoder:close()
     return exact
@@ -556,6 +563,11 @@ end
 local function search_file(index, file, query, options, limit)
     local header, first, boundary = open_header(file)
     assert(header.stamp == snapshot.stamp(index), 'BM25 index is stale; rebuild it')
+    if header.version == 4 then
+        header = directory.view(header, cached_pages, function(entry)
+            return read_block(file, entry, first, boundary)
+        end)
+    end
     local scope, allowed = scope_key(index, options.path), {}
     local function in_scope(id)
         if not scope then return true end

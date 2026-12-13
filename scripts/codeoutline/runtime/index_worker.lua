@@ -2,6 +2,7 @@ local source = assert(xutils.realpath(debug.getinfo(1, 'S').source:sub(2))):gsub
 local scripts = assert(source:match('^(.*)/codeoutline/runtime/[^/]+$'))
 package.path = scripts .. '/?.lua;' .. package.path
 local service = require('codeoutline.service')
+local memory = require('codeoutline.runtime.memory_trace')
 local paths = require('codeoutline.shared.path')
 local control = require('codeoutline.shared.control')
 local documents = require('codeoutline.query.documents')
@@ -62,7 +63,12 @@ local function execute(req)
         -- Navigation startup includes symbol preparation in the same scoped GC
         -- policy as cache loading. Symbol-only clients retain lazy preparation.
         local refresh = req.prepare_navigation and service.get or service.refresh
-        refresh(root, { full_interval = 45, paths = req.paths })
+        local idx, second, stats = refresh(root, { full_interval = 45, paths = req.paths })
+        if memory.enabled then
+            stats = stats or second
+            memory.record('refresh', { loaded = idx.cache_loaded, parsed = stats.parsed,
+                unchanged = stats.unchanged, mode = stats.mode, saved = stats.cache_saved, generation = idx.generation })
+        end
         return true
     elseif req.method == 'explore' or req.method == 'callers' or req.method == 'type_hierarchy' or req.method == 'type_references' or req.method == 'affected' then
         local text, info = service[req.method](root, req.method == 'affected' and req.files or req.query, { budget = req.budget, depth = req.depth,
@@ -94,10 +100,15 @@ local timer_gc = require('codeoutline.runtime.idle_gc').new({
     delay_ms = gc_delay_ms,
     busy = function() return active ~= nil or #queue > 0 end,
     request = service.request_collection,
-    step = function() return service.collect(gc_step_kb) end,
+    step = function()
+        local pending = service.collect(gc_step_kb)
+        if not pending then memory.record('idle_gc_done') end
+        return pending
+    end,
 })
 
 local function run(id, req, reply)
+    if memory.enabled then memory.begin(id, req, #queue) end
     if req.queue_until then assert(xthread.post(1, 'worker_started', id)) end
     -- Draft text applies even to a cancelled request: the session counts it as sent.
     if req.session and req.open then
@@ -111,6 +122,7 @@ local function run(id, req, reply)
     end
     local ok, result = pcall(function() control.check(); return execute(req) end)
     control.callback = nil
+    if memory.enabled then memory.finish(ok) end
     if not ok then result = tostring(result) end
     shared:delete('cancel:' .. id)
     if reply then

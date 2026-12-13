@@ -7,6 +7,7 @@ local builder_id = 9
 local queue, active, failure = {}, nil, nil
 local lookup, next_lookup = nil, 0
 local builder_script
+local memory = require('codeoutline.runtime.memory_trace')
 
 function M.configure(script)
     builder_script = script
@@ -15,6 +16,7 @@ end
 function M.close()
     if active then
         xthread.shutdown_thread(builder_id)
+        memory.record('builder_closed')
         active = nil
     end
 end
@@ -101,6 +103,7 @@ function M.pump()
     if active or lookup or #queue == 0 then return end
     local item = table.remove(queue, 1)
     if xthread.create_thread(builder_id, 'BM25_BUILD', builder_script) then
+        memory.record('builder_started')
         active = item
         if xthread.post(builder_id, 'bm25_build', xthread.current_id(), item) then return end
         M.close()

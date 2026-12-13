@@ -2,7 +2,7 @@
 local indexing = require('codeoutline.indexing.index')
 local paths = require('codeoutline.shared.path')
 local control = require('codeoutline.shared.control')
-local M = {magic = 'CODEOUTLINE-BM25\n', version = 3}
+local M = {magic = 'CODEOUTLINE-BM25\n', version = 4}
 
 function M.prefix(version)
     return M.magic .. version .. '\n'

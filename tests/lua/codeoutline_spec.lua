@@ -7895,6 +7895,66 @@ func (*Server) Say(req *Request) (*Reply, error) { Business(); return nil, nil }
 end)
 
 spec.describe('disk BM25', function()
+    spec.it('loads directory pages lazily, promotes hits and evicts by byte budget', function()
+        local directory = require('codeoutline.bm25.directory')
+        local header = { words = { quartz = 7 }, exact = { quartz = 8 },
+            files = {}, passages = {}, locations = {} }
+        for i = 1, 385 do
+            header.files[i], header.locations[i], header.passages[i] = 'f' .. i, {i}, {i + 1}
+        end
+        local blocks, reads = {}, 0
+        directory.write(header, function(page)
+            blocks[#blocks + 1] = cmsgpack.pack(page)
+            return {#blocks, 2 * 1024 * 1024}
+        end, function() end)
+        local cache = directory.cache()
+        local function read(entry)
+            reads = reads + 1
+            return cmsgpack.unpack(blocks[entry[1]])
+        end
+        local view = directory.view(header, cache, read)
+        spec.equal(reads, 0)
+        spec.equal(view.files[128], 'f128')
+        spec.equal(view.files[129], 'f129')
+        spec.equal(view.files[1], 'f1')
+        spec.equal(reads, 2)
+        spec.equal(view.files[385], 'f385')
+        spec.equal(view.files[1], 'f1')
+        spec.equal(reads, 3)
+        spec.equal(view.files[129], 'f129')
+        spec.equal(reads, 4)
+        spec.equal(view.words.quartz, 7)
+        spec.equal(view.exact.quartz, 8)
+        spec.nil_value(view.words.missing)
+        spec.equal(view.locations[385][1], 385)
+        spec.equal(view.passages[385][1], 386)
+    end)
+
+    spec.it('ranks and filters hits across disk directory and passage boundaries', function()
+        local indexing = require('codeoutline.indexing.index')
+        local bm25 = require('codeoutline.bm25.index')
+        local root, file = tmp_root .. '/bm25-pages', tmp_root .. '.bm25-pages'
+        local lines = {}
+        for i = 1, 260 do
+            lines[i] = ('function quartz_%03d() return shared_marker() end'):format(i)
+        end
+        write(root .. '/many.lua', table.concat(lines, '\n'))
+        local idx = indexing.open(root, {rebuild = true, cache_path = file .. '.base', lister = 'walk'})
+        idx:refresh_all()
+        spec.equal(bm25.build(idx, file).functions, 260)
+        local all = bm25.search(idx, file, 'shared_marker', {limit = 300})
+        spec.equal(#all, 260)
+        for i, hit in ipairs(all) do spec.equal(hit.start_line, i) end
+        local filtered = bm25.search(idx, file, 'shared_marker', {
+            match = 'all', accept = function(_, _, _, line) return line > 256 end,
+        })
+        spec.equal(#filtered, 4)
+        spec.equal(filtered[1].score, all[257].score)
+        spec.equal(bm25.search(idx, file, 'quartz_259')[1].start_line, 259)
+        idx:close()
+        assert(os.remove(file))
+    end)
+
     spec.it('keeps an ordinary Explore miss when the BM25 budget expires', function()
         local service = require('codeoutline.service')
         local control = require('codeoutline.shared.control')

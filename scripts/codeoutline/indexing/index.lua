@@ -703,10 +703,10 @@ local IGNORE_FILES = { ['.gitignore'] = true, ['.ignore'] = true, ['.rgignore'] 
 
 -- Changed paths that can matter, or nil when only a full refresh is safe.
 -- Hidden paths are never listed (rg and the walk both skip them).
-local function relevant(paths)
+local function relevant(events)
     local changed = {}
-    for _, rel in ipairs(paths) do
-        if IGNORE_FILES[rel:match('[^/]*$')] or rel == '.codeoutline.json' then return nil end
+    for _, rel in ipairs(events) do
+        if IGNORE_FILES[rel:match('[^/]*$')] or rel:sub(1, 1) == '.' and paths.key(rel) == '.codeoutline.json' then return nil end
         if rel:sub(1, 1) ~= '.' and not rel:find('/.', 1, true) then changed[rel] = true end
     end
     return changed
@@ -780,8 +780,24 @@ end
 -- watcher is reopened before one.
 function Index:refresh(opts)
     opts = opts or {}
-    local policy = fragments.policy_key(self.root)
-    if self.fragment_policy and self.fragment_policy ~= policy then
+    -- Only a periodic LSP poll can trust an empty watcher batch. Explicit
+    -- refreshes and save hints must still see configuration edits immediately.
+    local events, structural, overflow
+    local polled = not opts.paths and self.watcher and self.watch_ready
+    if polled then
+        events, structural, overflow = self.watcher:read()
+        if opts.background_poll and events and not next(events) and not structural and not overflow then
+            return new_stats('idle')
+        end
+        -- The batch is drained. A failed config read must force a full retry.
+        self.watch_ready = false
+        if not events then
+            self.watcher:close()
+            self.watcher, self.watch_error, self.watch_retry = nil, structural, 0
+            self.next_full = nil
+        end
+    end
+    if (not polled or events) and self.fragment_policy and self.fragment_policy ~= fragments.policy_key(self.root) then
         self.watch_ready = false
         local stats = self:refresh_all()
         if self.watcher then self.watch_ready = true end
@@ -800,22 +816,12 @@ function Index:refresh(opts)
         end
         return self:refresh_changed(changed, false)
     end
-    if self.watcher and self.watch_ready then
-        local paths, structural, overflow = self.watcher:read()
-        local changed = paths and not overflow and relevant(paths)
+    if events and not overflow then
+        local changed = relevant(events)
         if changed then
-            -- Not ready again until this pass completes: the events are
-            -- drained, so a pass that fails midway leaves a full one next.
-            self.watch_ready = false
             local stats = self:refresh_changed(changed, structural)
             self.watch_ready = true
             return stats
-        end
-        if not paths then
-            -- A watcher that worked and then failed (root moved, queue
-            -- error) is reopened right away.
-            self.watcher:close()
-            self.watcher, self.watch_error, self.watch_retry = nil, structural, 0
         end
     end
     if self.watching and not self.watcher and os.time() >= (self.watch_retry or 0) then self:open_watcher() end

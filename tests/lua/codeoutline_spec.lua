@@ -1828,6 +1828,52 @@ end]]
 end)
 
 spec.describe('watched refresh', function()
+    spec.it('skips idle LSP config reads and refreshes symbols after config changes', function()
+        local svc = require('codeoutline.service')
+        local root = tmp_root .. '_poll'
+        local config = root .. '/.codeoutline.json'
+        write(root .. '/a.lua', 'function demo() end\n')
+        write(config, '{"luaGlobalExportTables":["alpha"]}')
+        local opts = { background_poll = true, cache_path = root .. '.idx' }
+        local live, original = svc.get(root, opts)
+        local batch = {}
+        live:close()
+        live.watcher = { read = function()
+            local events = batch
+            batch = {}
+            return events, false, false
+        end, close = function() end }
+        live.watch_ready = true
+        local open, reads = io.open, 0
+        io.open = function(path, ...)
+            if path:match('/%.codeoutline%.json$') then reads = reads + 1 end
+            return open(path, ...)
+        end
+        local ok, err = pcall(function()
+            for _ = 1, 3 do
+                local _, symbols, stats = svc.get(root, opts)
+                spec.equal(stats.mode, 'idle')
+                spec.equal(symbols, original)
+            end
+            spec.equal(reads, 0)
+            write(config, '{"luaGlobalExportTables":["bravo"]}')
+            batch = { '.codeoutline.json' }
+            local _, changed = svc.get(root, opts)
+            spec.equal(changed.lua_global_export_tables[1], 'bravo')
+            write(config, '{')
+            batch = { '.codeoutline.json' }
+            spec.equal(pcall(svc.get, root, opts), false)
+            spec.equal(live.watch_ready, false)
+            assert(os.remove(config))
+            local _, restored, stats = svc.get(root, opts)
+            spec.equal(stats.mode, 'full')
+            spec.equal(#restored.lua_global_export_tables, 1)
+        end)
+        io.open = open
+        svc.forget(root)
+        if not ok then error(err, 0) end
+    end)
+
     local index = require('codeoutline.indexing.index')
     local wr = tmp_root .. '_watch'         -- its own tree: the shared one feeds other cases
     write(wr .. '/a.c', 'int a(void) { return 0; }\n')

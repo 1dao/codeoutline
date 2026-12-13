@@ -63,7 +63,8 @@ local function execute(req)
         -- Navigation startup includes symbol preparation in the same scoped GC
         -- policy as cache loading. Symbol-only clients retain lazy preparation.
         local refresh = req.prepare_navigation and service.get or service.refresh
-        local idx, second, stats = refresh(root, { full_interval = 45, paths = req.paths })
+        local idx, second, stats = refresh(root, { full_interval = 45, paths = req.paths,
+            background_poll = not req.paths })
         if memory.enabled then
             stats = stats or second
             memory.record('refresh', { loaded = idx.cache_loaded, parsed = stats.parsed,

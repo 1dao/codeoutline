@@ -117,18 +117,22 @@ local function refresh_project(root, opts, with_symbols)
         if watch then p.idx:watch() end
     end
     local t0 = os.clock()
-    local ok, stats = pcall(function()
+    local ok, stats, symbols = pcall(function()
         local refresh_opts = opts
         if not projects[key] and opts.paths then refresh_opts = { full_interval = opts.full_interval } end
         local result = p.idx:refresh(refresh_opts)
-        if with_symbols then p.idx:symbols() end
-        return result
+        if not with_symbols then return result end
+        if p.prepared and refresh_opts.background_poll and result.mode == 'idle' and p.idx.watch_ready
+            and p.idx.symbol_tables then return result, p.idx.symbol_tables end
+        return result, p.idx:symbols()
     end)
     if not ok then
+        if p.idx.watcher then p.idx.watch_ready = false end
         if not projects[key] then p.idx:close() end
         error(stats, 0)
     end
     sequence = sequence + 1
+    p.prepared = with_symbols
     p.used, p.stats, p.order = os.time(), stats, sequence
     projects[key] = p
     M.sweep()
@@ -138,7 +142,7 @@ local function refresh_project(root, opts, with_symbols)
         stats.cache_saved, stats.cache_error = saved, err
     end
     stats.seconds = os.clock() - t0
-    return p.idx, with_symbols and p.idx:symbols() or nil, stats
+    return p.idx, symbols, stats
 end
 
 -- Keep transient cache decoding/building allocations below the resident heap's

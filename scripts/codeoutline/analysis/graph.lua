@@ -319,9 +319,11 @@ local scored_ids, scored_vals = {}, {}
 local function resolve_ref(G, f, src_id, name, kind, recv, deps, paired, accept, evidence, js_context, line, offset)
     if kind == 'annotation' or kind == 'type' then return nil end
     local macro_state
+    local trace = js_context and js_context.trace_resolution
     if kind == 'call' and C_FAMILY[G.files[f].language] and (not src_id or G.nodes[src_id].kind ~= 'macro') then
         local macro, _, state = require('codeoutline.analysis.cpp.cpp_macros').resolve(G, f, name, line, js_context)
         macro_state = state
+        if trace then trace('graph_macro') end
         if macro then return macro, #macro > 0 and 'visible macro' or 'unknown or unsupported macro visibility', macro_state end
         if macro == false then accept = accept or NO_MACRO end
     end
@@ -336,6 +338,7 @@ local function resolve_ref(G, f, src_id, name, kind, recv, deps, paired, accept,
     if evidence == '' then evidence = nil end
     local receiver_ids, receiver_reason = require('codeoutline.analysis.receivers').resolve(G, f, src_id, name, kind, recv,
         evidence, js_context, accept, offset)
+    if trace then trace('graph_receiver') end
     if receiver_ids ~= nil then
         local filtered = {}
         for _, id in ipairs(receiver_ids) do if accept[G.nodes[id].kind] then filtered[#filtered + 1] = id end end
@@ -358,6 +361,7 @@ local function resolve_ref(G, f, src_id, name, kind, recv, deps, paired, accept,
     if exact == nil and G.files[f].language == 'cpp' then
         strategy = evidence and evidence:match('^cpp:name:') and 'c++ namespace/import' or 'c++ declared receiver'
         exact, binding_reason = require('codeoutline.analysis.cpp.cpp_bindings').resolve(G, f, src_id, name, evidence, deps, js_context, accept)
+        if trace then trace('graph_binding') end
     end
     if exact == nil and G.files[f].language == 'csharp' then
         strategy = 'c# binding'

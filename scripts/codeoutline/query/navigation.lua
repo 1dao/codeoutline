@@ -21,7 +21,9 @@ local sessions = {}
 -- Pure per-file binding evidence, shared across navigation requests. Its
 -- existing 16-file/about-8-MiB FIFO is keyed by source-node identity; each
 -- query still validates source before reusing a shared entry.
-local binding_cache = { entries = {}, order = {}, bytes = 0 }
+-- A C++ lookup may visit many small alias-only headers. Keep the same
+-- byte ceiling across navigation and type queries sharing this cache.
+local binding_cache = { entries = {}, order = {}, bytes = 0, max_files = 256 }
 local ANY = setmetatable({}, { __index = function() return true end })
 -- Bare identifiers bind only nearby, except type names used across files.
 local TYPES = { class = true, struct = true, union = true, interface = true, enum = true, record = true,
@@ -212,9 +214,16 @@ local function resolve_site(V, f, from, name, kind, recv, evidence, offset, inde
     elseif kind == 'member_symbol' then rkind, accept = 'member_call', ANY
     elseif definition and kind == 'member_call' and V.files[f].language == 'cpp' then accept = ANY end
     local site_line = index and V.files[f].refs.line[index] or cursor_line
-    if definition and memory.enabled then memory.record('dependencies', { kind = kind }) end
+    if definition and memory.enabled then
+        memory.record('dependencies', { kind = kind })
+        V.js_context.trace_resolution = memory.record
+    end
     local targets, reason, macro_state = graph.resolve(V, f, src, name, rkind, recv or nil, direct, paired, accept, evidence, V.js_context, site_line, offset)
-    if definition then memory.record('graph') end
+    if definition and memory.enabled then
+        V.js_context.trace_resolution = nil
+        memory.record('graph', { parses = V.js_context.ordinary.stats.parses,
+            files = #binding_cache.order, bytes = binding_cache.bytes })
+    end
     targets = targets or {}
     if kind == 'symbol' then
         local kept = {}

@@ -14,7 +14,7 @@ function M.context(G, ctx, source, options)
     local storage = options.cache or { entries = {}, order = {}, bytes = 0 }
     local cache, order = storage.entries, storage.order
     local validated = {}
-    local max_files, max_bytes = options.max_files or 16, options.max_bytes or 8 * 1024 * 1024
+    local max_files, max_bytes = options.max_files or storage.max_files or 16, options.max_bytes or 8 * 1024 * 1024
     while #order > 0 and (#order > max_files or storage.bytes > max_bytes) do
         local old = table.remove(order, 1); storage.bytes = storage.bytes - cache[old].weight; cache[old] = nil
     end

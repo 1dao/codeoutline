@@ -10,6 +10,7 @@ local shared = assert(xshared.dict('codeoutline_control'))
 local trace = os.getenv('CODEOUTLINE_LSP_MEMORY_TRACE')
 local memory = trace and trace ~= '' and require('codeoutline.runtime.memory_trace')
 local job, owner, item
+local lookup_gc
 
 local function build(item)
     control.check()
@@ -80,8 +81,23 @@ local function lookup(request)
     return ok, ok and result or tostring(result)
 end
 
+local function reply_lookup(owner_id, token, request)
+    if memory then memory.record('lookup_begin', { token = token }) end
+    local ok, result = lookup(request)
+    if memory then memory.record('lookup_end', { token = token, ok = ok }) end
+    xthread.post(owner_id, 'bm25_lookup_done', token, ok, result)
+end
+
 return {
     __init = function()
+        if xthread.current_id() == require('codeoutline.bm25.automatic').lookup_id then
+            xtimer.init()
+            lookup_gc = require('codeoutline.runtime.idle_gc').worker({
+                -- Lookups are synchronous. Timer callbacks cannot interrupt them.
+                busy = function() return false end,
+                record = require('codeoutline.runtime.memory_trace').record,
+            })
+        end
         -- Keep worker IDs separate from the foreground index's parse pool.
         pool.FIRST_ID = 256
         pool.configure(scripts .. '/codeoutline/runtime/parse_worker.lua', pool.configured_threads())
@@ -91,10 +107,11 @@ return {
     end,
     __thread_handle = function(_, op, owner_or_token, item_or_results, failure)
         if op == 'bm25_lookup' then
-            if memory then memory.record('lookup_begin', { token = item_or_results }) end
-            local ok, result = lookup(failure)
-            if memory then memory.record('lookup_end', { token = item_or_results, ok = ok }) end
-            xthread.post(owner_or_token, 'bm25_lookup_done', item_or_results, ok, result)
+            lookup_gc.suspend()
+            lookup_gc.begin()
+            reply_lookup(owner_or_token, item_or_results, failure)
+            lookup_gc.replied()
+            lookup_gc.pressure()
         elseif op == 'bm25_build' then
             owner, item = owner_or_token, item_or_results
             job = coroutine.create(build)
@@ -104,5 +121,8 @@ return {
             advance(owner_or_token, item_or_results, failure)
         end
     end,
-    __uninit = function() pool.stop() end,
+    __uninit = function()
+        if lookup_gc then lookup_gc.close() end
+        pool.stop()
+    end,
 }

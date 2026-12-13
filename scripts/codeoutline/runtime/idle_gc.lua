@@ -42,4 +42,47 @@ function M.new(opts)
     return self
 end
 
+local function gc_option(name, default, minimum)
+    local value = tonumber(os.getenv(name) or '')
+    if not value or value ~= value or math.abs(value) == math.huge then return default end
+    return math.max(minimum, math.floor(value))
+end
+
+-- Each worker owns its baseline and timer. The index service also tracks
+-- collection cycles for dropped projects, so it supplies its own step.
+function M.worker(opts)
+    local every = gc_option('CODEOUTLINE_LSP_GC_EVERY', 1, 0)
+    local step_kb = gc_option('CODEOUTLINE_LSP_GC_STEP_KB', 8192, 1)
+    local pressure = gc_option('CODEOUTLINE_LSP_GC_PRESSURE_KB', 65536, 0)
+    local request = opts.request or function() end
+    local step = opts.step or function(kb) return not collectgarbage('step', kb) end
+    local live, replies, due = nil, 0, false
+    local function advance(busy)
+        local pending = step(step_kb)
+        if not pending then live = collectgarbage('count') end
+        if busy then opts.record('pressure_gc')
+        elseif not pending then opts.record('idle_gc_done') end
+        return pending
+    end
+    local timer = M.new({
+        delay_ms = gc_option('CODEOUTLINE_LSP_GC_DELAY_MS', 1, 0),
+        timer = opts.timer, busy = opts.busy, request = request, step = advance,
+    })
+    function timer.begin()
+        if not live then live = collectgarbage('count') end
+    end
+    function timer.replied()
+        replies = replies + 1
+        due = every > 0 and replies % every == 0
+        if due or timer.pending() then timer.schedule() end
+    end
+    function timer.pressure()
+        if due and pressure > 0 and collectgarbage('count') >= live + pressure then
+            request()
+            advance(true)
+        end
+    end
+    return timer
+end
+
 return M

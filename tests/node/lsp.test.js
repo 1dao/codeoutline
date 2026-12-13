@@ -13,7 +13,7 @@ const frame = (message) => {
     return Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r\n\r\n`), body]);
 };
 
-async function start(t, { isolatedCache = false } = {}) {
+async function start(t, { isolatedCache = false, traceGC = false } = {}) {
     // Exercise the tilde found in Windows CI's RUNNER~1 temporary directory.
     const temp = await mkdtemp(join(tmpdir(), 'codeoutline-lsp~-'));
     const project = join(temp, 'workspace');
@@ -23,7 +23,9 @@ async function start(t, { isolatedCache = false } = {}) {
     const child = spawn(defaultRuntime, [join(root, 'scripts/codeoutline/command.lua'),
         'LOG_STDERR=1', 'LOG_FILE=0', 'lsp', '--stdio'], { cwd: tmpdir(), windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, CODEOUTLINE_AUTO_UPDATE: '1',
-            ...(isolatedCache && { CODEOUTLINE_MEMORY_CACHE: cache }) } });
+            ...(isolatedCache && { CODEOUTLINE_MEMORY_CACHE: cache }),
+            ...(traceGC && { CODEOUTLINE_LSP_MEMORY_TRACE: cache + '.trace',
+                CODEOUTLINE_LSP_GC_EVERY: '1', CODEOUTLINE_LSP_GC_DELAY_MS: '1' }) } });
     const pending = new Map(), notifications = [];
     let buffer = Buffer.alloc(0), nextId = 0, logs = '', failure;
     child.stderr.on('data', (chunk) => { logs += chunk; });
@@ -395,7 +397,7 @@ test('LSP definition checks string candidates against source and drafts after BM
 });
 
 test('LSP BM25 searches the project for an unresolved RPC reply literal', { timeout: 30000 }, async (t) => {
-    const client = await start(t, { isolatedCache: true });
+    const client = await start(t, { isolatedCache: true, traceGC: true });
     const reply = "    assert(_thread_replys[reply.router](reply.co, reply.sk, 'run_rpc', ok, result))";
     const branch = "    if type(router) == 'string' and req == 'run_rpc' then return true end";
     const worker = join(client.project, 'worker.lua');
@@ -431,6 +433,14 @@ test('LSP BM25 searches the project for an unresolved RPC reply literal', { time
         { file: worker, start: { line: 4, character: branch.indexOf("'run_rpc'") } },
         { file: request, start: { line: 0, character: requestLine.indexOf('"run_rpc"') } },
     ], client.logs());
+    const until = Date.now() + 3000;
+    let trace;
+    do {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        trace = await readFile(client.cache + '.trace.6', 'utf8');
+    } while (!trace.includes('idle_gc_done') && Date.now() < until);
+    assert.match(trace, /lookup_end[\s\S]*idle_gc_done/);
+    assert.deepEqual(await lookup(), targets);
 });
 
 test('LSP skips repeated send calls and ranks exact comparisons first', { timeout: 30000 }, async (t) => {

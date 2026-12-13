@@ -20,7 +20,7 @@ BM25 v4 的顶层目录仅保存分页信息。词典和精确匹配表按哈希
 | `CODEOUTLINE_LSP_GC_PRESSURE_KB` | `65536` | 导航请求连续到达时，Lua 堆较最近一轮回收后的基线增长达到此值，回复并释放请求协程后额外推进一步。设为 `0` 仅保留原有空闲策略 |
 | `CODEOUTLINE_MEMORY_POLICY` | `startup` | `default` 禁用加载期参数切换 |
 | `CODEOUTLINE_AGENT_GC` | `1` | `0` 禁用 Agent 操作后的完整 GC |
-| `CODEOUTLINE_LSP_MEMORY_TRACE` | 关闭 | 指定可写的 JSONL 文件路径，父目录需已存在。BM25 查询线程另写同路径加 `.6` |
+| `CODEOUTLINE_LSP_MEMORY_TRACE` | 关闭 | 指定可写的 JSONL 文件路径，父目录需已存在。BM25 查询和临时构建线程分别追加 `.6` 和 `.9` 后缀 |
 
 在启动语言服务器前设置日志路径。日志按行追加，包含文件名、光标位置和 worker 请求编号，不含源码。诊断结束后取消环境变量并重启服务。逐条写盘会影响耗时，建议限定采样时间。
 

@@ -1,7 +1,7 @@
 -- Separate streams per worker. No source text or symbol names.
 local path = os.getenv('CODEOUTLINE_LSP_MEMORY_TRACE')
 local worker = path and path ~= '' and xthread and xthread.current_id()
-if worker == 6 then path = path .. '.6' elseif worker ~= 2 then path = nil end
+if worker == 6 or worker == 9 then path = path .. '.' .. worker elseif worker ~= 2 then path = nil end
 local file = path and path ~= '' and io.open(path, 'ab')
 local M = { enabled = not not file }
 local current

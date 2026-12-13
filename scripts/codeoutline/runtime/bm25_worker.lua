@@ -15,6 +15,16 @@ local function build(item)
     control.check()
     local index = indexing.open(item.root, {cache_path = item.cache})
     local ok, err = pcall(function()
+        -- Only this disposable worker owns the loaded snapshot. The build
+        -- consumes declaration ranges and file identity, never references.
+        if memory then memory.record('builder_loaded') end
+        for path, rec in pairs(index.files) do
+            control.check()
+            index.files[path] = { nodes = rec.nodes, size = rec.size, crc = rec.crc,
+                language = rec.language, cpp_fragment = rec.cpp_fragment }
+        end
+        collectgarbage('collect')
+        if memory then memory.record('builder_compacted') end
         assert(index.cache_loaded and snapshot.stamp(index) == item.stamp, 'base snapshot changed before BM25 build')
         if item.repair or not snapshot.current(item.file, item.stamp) then bm25.build(index, item.file) end
     end)
